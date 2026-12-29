@@ -304,6 +304,49 @@ async function testInstanceG() {
   await stopServer(srv);
 }
 
+/* ============ Instance H: auto key-health (test key terjadwal) ============ */
+async function testInstanceH() {
+  log('\n--- Instance H: auto key-health ---');
+  const H_PORT = 3995;
+  const srv = await startServer('server.js', {
+    PORT: String(H_PORT),
+    KEY_HEALTH_ENABLED: 'true',
+    KEY_HEALTH_INTERVAL_MS: '1000',
+    POOLS_PATH: join(SANDBOX, 'h-pools.json'),
+    SETTINGS_PATH: join(SANDBOX, 'h-settings.json'),
+    USAGE_PATH: join(SANDBOX, 'h-usage.jsonl'),
+    HOME: join(SANDBOX, 'h-home'),
+    XDG_CONFIG_HOME: join(SANDBOX, 'h-xdg')
+  }, H_PORT);
+  const H_BASE = 'http://127.0.0.1:' + H_PORT;
+  const info = await getJSON('/api/cli-info', H_PORT);
+  const defToken = info.body && info.body.tokens && info.body.tokens.default;
+  assert(typeof defToken === 'string' && defToken.length > 10, 'T11 token default tersedia via cli-info');
+  // Pool health-a: key1 = token client default (GET /v1/models → 200), key2 palsu (→ 401).
+  const post = await fetch(H_BASE + '/api/pools', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'health-a', baseURL: H_BASE + '/v1', keys: [defToken, 'sk-fake-health'] })
+  });
+  const postData = await post.json();
+  assert(postData.ok === true, 'T11 pool health-a dibuat');
+  // Polling: round pertama ~1s setelah start, interval 1s → lastTestedAt semua key terisi.
+  let keys = null;
+  for (let i = 0; i < 25; i++) {
+    await new Promise(r => setTimeout(r, 400));
+    const d = await getJSON('/api/pools', H_PORT);
+    keys = d.body && d.body.pools && d.body.pools['health-a'] && d.body.pools['health-a'].keys;
+    if (keys && keys.length === 2 && keys.every(k => k.lastTestedAt > 0)) break;
+  }
+  assert(keys && keys.length === 2 && keys.every(k => k.lastTestedAt > 0), 'T11 auto key-health: lastTestedAt semua key terisi ' + JSON.stringify(keys && keys.map(k => k.lastTestedAt)));
+  assert(keys && keys[0].lastError === '', 'T11 key sehat → lastError kosong');
+  assert(keys && typeof keys[1].lastError === 'string' && keys[1].lastError !== '', 'T11 key 401 → lastError tercatat ' + JSON.stringify(keys && keys[1].lastError));
+  const info2 = await getJSON('/api/cli-info', H_PORT);
+  const kh = info2.body && info2.body.keyHealth;
+  assert(kh && kh.enabled === true && kh.intervalMs === 1000 && kh.tested >= 2, 'T11 cli-info keyHealth: config + stats round ' + JSON.stringify(kh));
+  await stopServer(srv);
+}
+
 /* ============ Unit: config & .env ============ */
 function testConfigUnit() {
   log('\n--- Unit: lib/config.js ---');
@@ -358,6 +401,7 @@ async function run() {
     await testInstanceE();
     await testInstanceF();
     await testInstanceG();
+    await testInstanceH();
     testConfigUnit();
   } catch (e) {
     fail('ERROR tak terduga: ' + (e && e.stack || e));

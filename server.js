@@ -801,6 +801,61 @@ app.post('/api/pools/:name/test', wrap(async (req, res) => {
   res.json({ ok: results.some(r => r.ok), results, pool: store.read().pools[name] });
 }));
 
+/* ---------------- auto key-health (test key terjadwal) ---------------- */
+// Auto-test semua key pool berkala (GET <baseURL>/models lewat fetchUpstreamModels):
+// perbarui lastTestedAt/lastError; key sukses di-cooldown-clear. Round berjalan
+// sekuensial (hindari membanjiri upstream); round sebelumnya yang masih jalan
+// dilewati. Timer unref — tidak menahan proses saat shutdown.
+const keyHealthState = { lastRunAt: 0, lastRoundMs: 0, tested: 0, failed: 0, running: false };
+
+async function runKeyHealthRound() {
+  if (keyHealthState.running) return;
+  keyHealthState.running = true;
+  const startedAt = Date.now();
+  let tested = 0;
+  let failed = 0;
+  try {
+    const pools = store.read().pools;
+    for (const [name, pool] of Object.entries(pools)) {
+      if (!pool || !pool.keys || !pool.keys.length) continue;
+      // baseURL pool; fallback: baseURL member pertama yang valid (pool mix).
+      const base = isHttpUrl(pool.baseURL)
+        ? pool.baseURL
+        : (pool.keys.find(k => k.baseURL && isHttpUrl(k.baseURL)) || {}).baseURL || '';
+      if (!base) continue;
+      for (let idx = 0; idx < pool.keys.length; idx++) {
+        const value = pool.keys[idx].value;
+        const r = await fetchUpstreamModels(base, value);
+        tested++;
+        if (!r.ok) failed++;
+        const testedAt = Date.now();
+        store.mutate(d => {
+          const k = d.pools[name] && d.pools[name].keys[idx];
+          if (!k || k.value !== value) return; // pool/key berubah saat round jalan — skip
+          k.lastTestedAt = testedAt;
+          k.lastError = r.ok ? '' : String(r.error || '').slice(0, 500);
+          if (r.ok) k.cooldownUntil = 0;
+        });
+      }
+    }
+  } finally {
+    keyHealthState.running = false;
+    keyHealthState.lastRunAt = Date.now();
+    keyHealthState.lastRoundMs = Date.now() - startedAt;
+    keyHealthState.tested = tested;
+    keyHealthState.failed = failed;
+  }
+}
+
+if (config.keyHealthEnabled) {
+  const interval = config.keyHealthIntervalMs;
+  const timer = setInterval(() => { runKeyHealthRound().catch(() => { /* health check gagal tidak boleh mematikan server */ }); }, interval);
+  if (timer.unref) timer.unref();
+  // Round pertama tak lama setelah start (jangan tunggu interval penuh).
+  const initial = setTimeout(() => { runKeyHealthRound().catch(() => {}); }, Math.min(3000, interval));
+  if (initial.unref) initial.unref();
+}
+
 /* ---------------- model sources (agent CLI -> pools) ---------------- */
 // Daftar CLI/agent yang bisa jadi sumber model (modelSource) beserta saran model defaultnya.
 app.get('/api/sources', wrap((req, res) => {
@@ -970,7 +1025,7 @@ app.get('/api/cli-info', wrap((req, res) => {
     }
     targets[id] = t;
   }
-  res.json({ endpoint, token, tokens, port: PORT, pools, targets, providerId: ROUTER_PROVIDER_ID });
+  res.json({ endpoint, token, tokens, port: PORT, pools, targets, providerId: ROUTER_PROVIDER_ID, keyHealth: { enabled: config.keyHealthEnabled, intervalMs: config.keyHealthIntervalMs, lastRunAt: keyHealthState.lastRunAt, lastRoundMs: keyHealthState.lastRoundMs, tested: keyHealthState.tested, failed: keyHealthState.failed, running: keyHealthState.running } });
 }));
 
 app.post('/api/connect/:target', wrap((req, res) => {

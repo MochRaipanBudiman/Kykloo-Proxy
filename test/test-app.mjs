@@ -52,6 +52,19 @@ const upstream = http.createServer((req, res) => {
       flakyCount++;
       if (flakyCount === 1) { res.writeHead(500, { 'content-type': 'application/json' }); return res.end('{"error":"transient flaky"}'); }
     }
+    // POST /v1/embeddings — respons OpenAI-compatible sederhana (1 embedding per input);
+    // diletakkan SESUDAH checks error per-key di atas supaya failover/cooldown embeddings teruji.
+    if (req.url.endsWith('/embeddings')) {
+      const input = parsed.input;
+      const n = Math.max(1, typeof input === 'string' ? 1 : (Array.isArray(input) ? input.length : 1));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({
+        object: 'list',
+        model: parsed.model || 'mock-embed',
+        data: Array.from({ length: n }, (_, i) => ({ object: 'embedding', index: i, embedding: [0.1, 0.2, 0.3] })),
+        usage: { prompt_tokens: 5 * n, total_tokens: 5 * n }
+      }));
+    }
     const firstContent = parsed.messages && parsed.messages[0] && parsed.messages[0].content;
     if (firstContent === 'badreq') { res.writeHead(400, { 'content-type': 'application/json' }); return res.end('{"error":"bad request from upstream"}'); }
     if (parsed.stream) {
@@ -140,7 +153,10 @@ const app = spawn(process.execPath, ['server.js'], {
     PORT: String(APP_PORT),
     POOLS_PATH: POOLS,
     SETTINGS_PATH: SETTINGS,
-    USAGE_PATH: USAGE
+    USAGE_PATH: USAGE,
+    // key-health diuji terpisah di test-prod (instance H) supaya round berkala
+    // tidak mengacaukan asersi cooldown di suite ini.
+    KEY_HEALTH_ENABLED: 'false'
   },
   stdio: ['ignore', 'pipe', 'pipe']
 });
@@ -155,6 +171,9 @@ async function waitUp() {
   throw new Error('server did not start: ' + log.join(''));
 }
 await waitUp();
+// Guard: proses child mati (mis. port 3999 sudah dipakai proses lama) → gagal eksplisit.
+// Tanpa ini, waitUp bisa dipuaskan server yatim dan test diam-diam berjalan di instance salah.
+if (app.exitCode !== null) throw new Error('server test gagal start (exit ' + app.exitCode + '): ' + log.join(''));
 
 async function api(p, method = 'GET', body, token) {
   const headers = {};
@@ -876,6 +895,27 @@ r = await api('/api/stats?range=today', 'GET');
 const budA = (r.data.byPool || []).find(b => b.pool === 'budget-a');
 check('T27 stats byPool: estimated_cost dari pricing (2×200 sukses = 0.0036)', budA && budA.estimated_cost === 0.0036, JSON.stringify(budA));
 check('T27 stats totals: priced/unpriced requests terisi', typeof r.data.totals.priced_requests === 'number' && typeof r.data.totals.unpriced_requests === 'number' && r.data.totals.priced_requests >= 2, JSON.stringify([r.data.totals.priced_requests, r.data.totals.unpriced_requests]));
+
+// ===== T28: /v1/embeddings + auto key-health (config) =====
+r = await api('/v1/embeddings', 'POST', { model: 'multi-a', input: 'hello world' }, newToken);
+check('T28 embeddings: 200 + passthrough list/usage (string input)', r.status === 200 && r.data.object === 'list' && Array.isArray(r.data.data) && r.data.data.length === 1 && r.data.usage && r.data.usage.prompt_tokens === 5, JSON.stringify(r.data));
+r = await api('/v1/embeddings', 'POST', { model: 'multi-a', input: ['a', 'b', 'c'] }, newToken);
+check('T28 embeddings: input array → 3 embedding', r.status === 200 && r.data.data.length === 3 && r.data.usage.prompt_tokens === 15, JSON.stringify(r.data));
+r = await api('/v1/embeddings', 'POST', { input: 'x' }, newToken);
+check('T28 embeddings tanpa model → 400 invalid_request_error', r.status === 400 && r.data.error && r.data.error.type === 'invalid_request_error', JSON.stringify(r.data.error));
+r = await api('/v1/embeddings', 'POST', { model: 'tidak-ada', input: 'x' }, newToken);
+check('T28 embeddings model tak dikenal → 404 model_not_found', r.status === 404 && r.data.error && r.data.error.code === 'model_not_found', JSON.stringify(r.data.error));
+r = await api('/v1/embeddings', 'POST', { model: 'multi-a' }, newToken);
+check('T28 embeddings tanpa input → 400', r.status === 400 && r.data.error && /input/i.test(r.data.error.message || ''), JSON.stringify(r.data.error));
+r = await api('/api/pools', 'POST', { name: 'emb-fail', baseURL: UP, keys: ['keyFail', 'sk-emb-ok'], model: 'mock-embed' });
+check('T28 pool emb-fail dibuat', r.status === 200, JSON.stringify(r.data));
+r = await api('/v1/embeddings', 'POST', { model: 'emb-fail', input: 'failover test' }, newToken);
+check('T28 embeddings failover: key 403 di-cooldown, key lain 200', r.status === 200 && r.data.object === 'list', JSON.stringify(r.data));
+r = await api('/api/pools', 'GET');
+const embFailKeys = r.data.pools['emb-fail'] && r.data.pools['emb-fail'].keys;
+check('T28 embeddings: key 403 cooldownUntil terisi', embFailKeys && embFailKeys.some(k => k.cooldownUntil > 0), JSON.stringify(embFailKeys && embFailKeys.map(k => [k.value, k.cooldownUntil])));
+r = await api('/api/cli-info', 'GET');
+check('T28 cli-info memuat keyHealth (enabled/intervalMs)', r.data.keyHealth && typeof r.data.keyHealth.enabled === 'boolean' && typeof r.data.keyHealth.intervalMs === 'number', JSON.stringify(r.data.keyHealth));
 
 console.log(`\n=== HASIL: ${pass} PASS, ${fail} FAIL ===`);
 if (fail) console.log('--- server log ---\n' + log.join(''));
