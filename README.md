@@ -1,6 +1,6 @@
 # Kyklóo
 
-Dashboard lokal + gateway OpenAI-compatible untuk mengelola banyak API key per model, lengkap dengan deteksi CLI/AI agent terpasang, token akses per CLI, dan monitoring pemakaian token. (Versi `0.4.0`.)
+Dashboard lokal + gateway OpenAI-compatible untuk mengelola banyak API key per model, lengkap dengan deteksi CLI/AI agent terpasang, token akses per CLI, dan monitoring pemakaian token. (Versi `0.5.0`.)
 
 Satu proses Express (`server.js`, port `3000`) melayani tiga hal sekaligus:
 
@@ -8,6 +8,7 @@ Satu proses Express (`server.js`, port `3000`) melayani tiga hal sekaligus:
 |---|---|---|
 | Dashboard | `/` | 4 tab: **Models & Keys** (termasuk seksi Providers), **Pakai di CLI**, **Monitoring**, **Playground** |
 | Management API | `/api/*` | CRUD provider, pool, key, test key, ambil model, connect CLI, token per CLI, deteksi CLI, statistik pemakaian |
+| Auth dashboard | `/api/auth/*` | `status`, `setup` (first-run), `login`, `logout`, `password` (ganti) — sesi cookie HMAC HttpOnly |
 | Gateway OpenAI-compatible | `/v1/*` | `/v1/models` + `/v1/chat/completions` + `/v1/embeddings` dengan rotasi key round-robin, auth per-CLI, dan pencatatan usage |
 
 CLI agent (Kilo CLI, OpenCode, atau apa pun yang mendukung `OPENAI_BASE_URL`) mengarah ke gateway ini. Gateway memilih key dari pool secara bergiliran; key yang kena limit/error otomatis di-cooldown dan request langsung dicoba dengan key berikutnya. Setiap request dicatat ke `usage.jsonl` dan diberi label CLI pemilik token.
@@ -16,15 +17,22 @@ Dashboard-nya **responsif/adaptif**: daftar provider, pool, token CLI, dan panel
 
 ## Install
 
+**Installer script** (asset GitHub Release — tanpa .exe/AppImage, cukup Node.js 18+):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MochRaipanBudiman/Kykloo-Proxy/main/install.sh | bash
+# atau dari repo: ./install.sh   |   Windows: .\install.ps1
+```
+
 **Tarik langsung dari repo GitHub** (npm global → command `kykloo`):
 
 ```bash
 npm install -g github:MochRaipanBudiman/Kykloo-Proxy         # terbaru dari branch main
-npm install -g github:MochRaipanBudiman/Kykloo-Proxy#v0.2.0  # pin ke release v0.2.0
-kykloo   # jalankan dashboard + gateway (entry point sama dengan npm start)
+npm install -g github:MochRaipanBudiman/Kykloo-Proxy#v0.5.0  # pin ke release
+kykloo   # menu interaktif: Dashboard / Terminal / Settings / Reset password
 ```
 
-**Docker**: `docker compose up -d` → http://127.0.0.1:3000 (lihat [Deploy Production](#deploy-production)).
+**Docker**: `docker compose up -d` → http://127.0.0.1:3000 (lihat [Deploy Production](#deploy-production)). Mode Docker/Tanpa tray: auth & gateway tetap jalan; tray desktop hanya aktif di mode launcher.
 
 **Dari source** (tanpa install global):
 
@@ -40,11 +48,36 @@ npm install
 npm start
 ```
 
-Buka `http://127.0.0.1:3000`.
+Buka `http://127.0.0.1:3000`. Install pertama: dashboard menampilkan gate **"Buat password dashboard"** (min. 8 karakter) sebelum bisa dipakai — lihat [Login & Password](#login--password-dashboard).
+
+### Launcher `kykloo`
+
+`kykloo` tanpa argumen membuka **menu interaktif**:
+
+| Pilihan | Aksi |
+|---|---|
+| **1) Dashboard** (Enter) | Jalankan server (background, log `kykloo.log`) + buka browser; aktifkan **tray desktop** bila host GUI tersedia |
+| **2) Terminal** | Server di foreground — log di terminal, Ctrl+C berhenti |
+| **3) Settings** | Ubah port / key-health / autostart — tersimpan di `.env` |
+| **4) Reset password** | Hapus password dashboard (gate setup muncul lagi) |
+| **0) Keluar** | Tutup launcher |
+
+Flag langsung (untuk script/autostart):
+
+```bash
+kykloo --dashboard            # sama seperti pilihan menu 1
+kykloo --server               # server foreground
+kykloo --settings             # editor settings non-interaktif (tampilkan .env)
+kykloo --autostart on|off|status   # jalankan otomatis saat device start
+kykloo --reset-password       # hapus password dashboard
+kykloo --port 4000 --no-browser --no-tray
+```
+
+**Autostart** per platform: Linux `~/.config/autostart/kykloo.desktop`, Windows folder *Startup* (`kykloo.vbs`, tanpa jendela), macOS `~/Library/LaunchAgents/ai.kykloo.proxy.plist`. **Tray desktop** (systray2): item *Buka Dashboard / Restart Server / Autostart ON-OFF / Keluar*; headless (Docker/SSH) → tray dilewati anggun, server tetap jalan.
 
 - `npm run proxy` — hanya gateway `/v1` tanpa dashboard (port `4000`, atau `PROXY_PORT`). Tetap memakai `settings.json` dan menulis `usage.jsonl` yang sama. Port `PROXY_PORT` dikecualikan dari pemindaian router lokal agar tidak bentrok.
 - **Jangan jalankan `server.js` dan `proxy.js` bersamaan pada file data yang sama** — tiap proses punya store sendiri, dan mutasi antar-proses bisa saling menimpa (lost update). `npm run proxy` adalah *pengganti* untuk pemakaian gateway saja, bukan pelengkap dashboard.
-- `npm test` — seluruh test sandbox (unit usage, unit settings/clients, app API/gateway, proxy). `npm run test:ui` — test UI headless Chrome (butuh `google-chrome`).
+- `npm test` — seluruh test sandbox (unit usage, unit settings/clients, app API/gateway, proxy, auth, launcher, prod). `npm run test:ui` — test UI headless Chrome (butuh `google-chrome`).
 - Butuh Node.js >= 18 (memakai `fetch` bawaan dan `Readable.fromWeb`).
 
 Saat pertama jalan, `settings.json` dibuat otomatis berisi peta token `tokens`:
@@ -239,6 +272,16 @@ Tab **Monitoring** di dashboard menampilkan:
 - Grup can-fold (collapsed default): **Kesehatan pool & key + latensi**, **atribusi per CLI + event failover/cooldown**, **CLI terdeteksi + router lokal**.
 - Filter rentang (`today`, `24h`, `7d`, `30d`, `all`) dan refresh otomatis tiap 10 detik selama tab aktif. Statistik (`/api/stats` + `/api/pools`) dipoll tiap 10 detik; hasil deteksi CLI (`/api/clients`, memuat probe router) hanya di-refresh bila sudah lebih dari 30 detik supaya tidak membebani.
 - Ganti rentang saat request lama masih berjalan aman: respons lama dibuang (seq counter), hasil akhir selalu sesuai rentang terakhir yang dipilih.
+
+## Login & Password (dashboard)
+
+Password **hanya melindungi dashboard + Management API** — token gateway `/v1` (Bearer/x-api-key) tidak berubah, CLI yang sudah terhubung tetap jalan.
+
+- **Install pertama**: dashboard menampilkan gate "Buat password dashboard" (minimal 8 karakter). Ganti password kapan saja via tombol **🔑 Ubah password** di header.
+- **Sesi**: cookie `kykloo_session` HttpOnly + SameSite=Lax, HMAC-SHA256 ditandatangani `sessionSecret` di `settings.json`, default **30 hari** (`AUTH_SESSION_DAYS`). Ganti password → semua sesi lama gugur (login ulang).
+- **Reset**: `kykloo --reset-password` (atau hapus blok `auth` di `settings.json`) → gate setup muncul lagi.
+- **Anti brute-force**: maks 10 percobaan login per IP / 15 menit (429).
+- Endpoint: `GET /api/auth/status`, `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/logout`, `PUT /api/auth/password`. Belum login → `/api/*` balas `401 login_required`, halaman HTML redirect ke `/login`.
 
 ## Playground & Auto Key-Health
 
