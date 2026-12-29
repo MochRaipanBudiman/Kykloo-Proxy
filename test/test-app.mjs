@@ -835,6 +835,48 @@ check('T26 kompat mundur: pool lama dapat models[] turunan', legacyPool && Array
 r = await api('/api/pools/multi-a/models/bukan-adal', 'DELETE');
 check('T26 DELETE model tak dikenal → 404', r.status === 404, JSON.stringify(r.data));
 
+// ===== T27: cost & budget (pricing USD/1M token + budget per pool) =====
+r = await api('/api/settings/pricing', 'GET');
+check('T27 GET pricing awal: kosong', r.status === 200 && r.data.ok === true && Object.keys(r.data.pricing || {}).length === 0, JSON.stringify(r.data));
+
+r = await api('/api/settings/pricing', 'PUT', { pricing: { 'mock-model': { prompt: 100, completion: 100 } } });
+check('T27 PUT pricing valid → tersimpan', r.status === 200 && r.data.pricing['mock-model'] && r.data.pricing['mock-model'].prompt === 100 && r.data.pricing['mock-model'].completion === 100, JSON.stringify(r.data));
+
+r = await api('/api/settings/pricing', 'PUT', { pricing: { 'num-model': 5, 'mock-model': { prompt: 100, completion: 100 } } });
+check('T27 PUT pricing angka polos → prompt=completion=5 (map replaces; mock-model dipertahankan)', r.status === 200 && r.data.pricing['num-model'] && r.data.pricing['num-model'].prompt === 5 && r.data.pricing['num-model'].completion === 5 && r.data.pricing['mock-model'] && r.data.pricing['mock-model'].prompt === 100, JSON.stringify(r.data));
+
+r = await api('/api/settings/pricing', 'PUT', { pricing: { bad: { prompt: -1 } } });
+check('T27 PUT pricing negatif → 400', r.status === 400 && /harga/i.test(r.data.error || ''), JSON.stringify(r.data));
+
+r = await api('/api/settings/pricing', 'PUT', { pricing: 'bukan-objek' });
+check('T27 PUT pricing non-objek → 400', r.status === 400, JSON.stringify(r.data));
+
+r = await api('/api/pools', 'POST', { name: 'budget-a', baseURL: UP, keys: ['sk-bud-1'], model: 'mock-model', budget: { limit: 0.001, period: 'daily' } });
+check('T27 POST pool dengan budget → ternormalisasi', r.status === 200 && r.data.pool.budget && r.data.pool.budget.limit === 0.001 && r.data.pool.budget.period === 'daily' && r.data.pool.budget.currency === 'USD', JSON.stringify(r.data.pool && r.data.pool.budget));
+
+r = await api('/api/pools', 'POST', { name: 'budget-bad', baseURL: UP, keys: ['sk-bud-2'], model: 'mock-model', budget: { limit: 0 } });
+check('T27 POST pool budget limit 0 → 400', r.status === 400 && /budget/i.test(r.data.error || ''), JSON.stringify(r.data));
+
+// Mock upstream non-stream balas usage {prompt 11, completion 7} → harga 100/100 per 1M = 0.0018 per request.
+c = await chat('budget-a', newToken);
+check('T27 chat pertama budget-a → 200 (belanja 0 < limit)', c.status === 200, JSON.stringify(c.data || c.text));
+c = await chat('budget-a', newToken);
+check('T27 chat kedua budget-a → 429 budget_exceeded (0.0018 ≥ 0.001)', c.status === 429 && c.data && c.data.error && c.data.error.code === 'budget_exceeded', JSON.stringify(c.data));
+
+r = await api('/api/pools/budget-a', 'PUT', { budget: null });
+check('T27 PUT budget null → budget dibersihkan', r.status === 200 && r.data.pool.budget === null, JSON.stringify(r.data.pool && r.data.pool.budget));
+c = await chat('budget-a', newToken);
+check('T27 setelah budget dihapus → 200 lagi', c.status === 200, JSON.stringify(c.data || c.text));
+
+r = await api('/api/pools', 'POST', { name: 'budget-noprice', baseURL: UP, keys: ['sk-bnp-1'], model: 'unpriced-model-z', budget: { limit: 0.0000001, period: 'daily' } });
+c = await chat('budget-noprice', newToken);
+check('T27 budget tanpa harga model → tidak ditegakkan (200)', r.status === 200 && c.status === 200, JSON.stringify({ post: r.status, chat: c.status }));
+
+r = await api('/api/stats?range=today', 'GET');
+const budA = (r.data.byPool || []).find(b => b.pool === 'budget-a');
+check('T27 stats byPool: estimated_cost dari pricing (2×200 sukses = 0.0036)', budA && budA.estimated_cost === 0.0036, JSON.stringify(budA));
+check('T27 stats totals: priced/unpriced requests terisi', typeof r.data.totals.priced_requests === 'number' && typeof r.data.totals.unpriced_requests === 'number' && r.data.totals.priced_requests >= 2, JSON.stringify([r.data.totals.priced_requests, r.data.totals.unpriced_requests]));
+
 console.log(`\n=== HASIL: ${pass} PASS, ${fail} FAIL ===`);
 if (fail) console.log('--- server log ---\n' + log.join(''));
 app.kill('SIGKILL');

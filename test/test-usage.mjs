@@ -83,5 +83,30 @@ check('range all memuat event lama (40 hari)', all.totals.requests === 2 && all.
 check('range invalid fallback today', rUsage.stats({ range: 'bogus' }).range === 'today');
 check('tanpa file stats kosong', createUsage({ filePath: path.join(SB, 'tidak-ada.jsonl') }).stats({ range: 'today' }).totals.requests === 0);
 
+// ---------- cost: pricing USD per 1M token ----------
+const costFile = path.join(SB, 'cost.jsonl');
+const cUsage = createUsage({ filePath: costFile });
+cUsage.record({ pool: 'pa', model: 'gpt-4o', ok: true, status: 200, prompt_tokens: 4, completion_tokens: 2, total_tokens: 6, latencyMs: 10 });
+cUsage.record({ pool: 'pa', model: 'claude', ok: true, status: 200, prompt_tokens: 6, completion_tokens: 3, total_tokens: 9, latencyMs: 10 });
+cUsage.record({ pool: 'pb', model: 'tanpa-harga', ok: true, status: 200, prompt_tokens: 100, completion_tokens: 100, total_tokens: 200, latencyMs: 10 });
+const cPrice = { 'gpt-4o': { prompt: 100, completion: 200 }, 'claude': { prompt: 50, completion: 100 } };
+// gpt-4o: (4*100 + 2*200)/1e6 = 0.0008 · claude: (6*50 + 3*100)/1e6 = 0.0006 · tanpa-harga: 0
+const cst = cUsage.stats({ range: 'today', pricing: cPrice });
+check('cost: totals.estimated_cost = jumlah harga per model', cst.totals.estimated_cost === 0.0014, String(cst.totals.estimated_cost));
+check('cost: priced vs unpriced requests', cst.totals.priced_requests === 2 && cst.totals.unpriced_requests === 1, JSON.stringify([cst.totals.priced_requests, cst.totals.unpriced_requests]));
+const cstGpt = cst.byModel.find(b => b.model === 'gpt-4o');
+const cstCl = cst.byModel.find(b => b.model === 'claude');
+check('cost: byModel estimated_cost per model', cstGpt && cstGpt.estimated_cost === 0.0008 && cstCl && cstCl.estimated_cost === 0.0006, JSON.stringify(cst.byModel.map(b => [b.model, b.estimated_cost])));
+const cstPa = cst.byPool.find(b => b.pool === 'pa');
+const cstPb = cst.byPool.find(b => b.pool === 'pb');
+check('cost: byPool estimated_cost (pb tanpa harga = 0)', cstPa && cstPa.estimated_cost === 0.0014 && cstPb && cstPb.estimated_cost === 0, JSON.stringify(cst.byPool.map(b => [b.pool, b.estimated_cost])));
+check('cost: buckets estimated_cost', cst.buckets.reduce((s, b) => s + b.estimated_cost, 0) === 0.0014, JSON.stringify(cst.buckets.map(b => b.estimated_cost)));
+const cstNoPrice = cUsage.stats({ range: 'today' });
+check('cost: tanpa pricing → estimated_cost 0 & semua unpriced', cstNoPrice.totals.estimated_cost === 0 && cstNoPrice.totals.priced_requests === 0 && cstNoPrice.totals.unpriced_requests === 3, JSON.stringify(cstNoPrice.totals));
+const spend = cUsage.spendSince(0, cPrice);
+check('spendSince: total + byPool per pool', spend.total === 0.0014 && spend.byPool.pa === 0.0014 && spend.byPool.pb === 0 && spend.requests === 3, JSON.stringify(spend));
+const spendFuture = cUsage.spendSince(Date.now() + 3600000, cPrice);
+check('spendSince: since masa depan → nol', spendFuture.total === 0 && spendFuture.requests === 0, JSON.stringify(spendFuture));
+
 console.log(`\n=== HASIL USAGE UNIT: ${pass} PASS, ${fail} FAIL ===`);
 process.exit(fail ? 1 : 0);

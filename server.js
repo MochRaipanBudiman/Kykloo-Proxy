@@ -7,7 +7,7 @@ const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const path = require('path');
-const { createPoolStore, normalizeKey, normalizePool, normalizeSplit, normalizeModel, poolModels } = require('./lib/store');
+const { createPoolStore, normalizeKey, normalizePool, normalizeSplit, normalizeModel, poolModels, normalizeBudget } = require('./lib/store');
 const { createSettings, isValidClientId } = require('./lib/settings');
 const { createGateway, normalizeEndpoint } = require('./lib/gateway');
 const { createUsage } = require('./lib/usage');
@@ -413,12 +413,18 @@ app.post('/api/pools', wrap((req, res) => {
   if (parsed.error) return bad(res, 400, parsed.error);
   const parsedModels = parseModelList(body.models);
   if (parsedModels.error) return bad(res, 400, parsedModels.error);
+  // Budget (opsional): limit harus angka > 0; input budget invalid → 400.
+  let budget = null;
+  if (body.budget !== undefined && body.budget !== null) {
+    budget = normalizeBudget(body.budget);
+    if (!budget) return bad(res, 400, 'budget tidak valid: limit harus angka > 0');
+  }
   // Pool multi-model: models[] dipakai apa adanya; tanpa models → satu model dari field `model`/nama.
   const models = parsedModels.models.length ? parsedModels.models : [{ id: model, model, baseURL: '' }];
   const anyMemberBase = parsed.keys.some(k => k.baseURL && /^https?:\/\//i.test(k.baseURL));
   if (!baseURL && !anyMemberBase) return bad(res, 400, 'Base URL pool wajib diisi (atau isi baseURL per key untuk pool mix)');
   store.mutate(d => {
-    d.pools[name] = { name, type, source, baseURL, model: models[0].model, models, split: normalizeSplit(body.split), keys: parsed.keys };
+    d.pools[name] = { name, type, source, baseURL, model: models[0].model, models, split: normalizeSplit(body.split), budget, keys: parsed.keys };
   });
   clientsCache = null; // daftar model pool berubah -> status stale klien harus dihitung ulang
   res.json({ ok: true, pool: store.read().pools[name] });
@@ -453,6 +459,14 @@ app.put('/api/pools/:name', wrap((req, res) => {
   if (body.type !== undefined) current.type = ['mix', 'split'].includes(body.type) ? body.type : 'single';
   if (body.source !== undefined) current.source = String(body.source).trim();
   if (body.split !== undefined) current.split = normalizeSplit(body.split);
+  if (body.budget !== undefined) {
+    if (body.budget === null) current.budget = null;
+    else {
+      const b = normalizeBudget(body.budget);
+      if (!b) return bad(res, 400, 'budget tidak valid: limit harus angka > 0');
+      current.budget = b;
+    }
+  }
   if (body.keys !== undefined) {
     const merged = mergeKeys(current.keys, body.keys);
     if (merged.error) return bad(res, 400, merged.error);
@@ -1008,6 +1022,30 @@ app.post('/api/settings/token', wrap((req, res) => {
   res.json({ ok: true, client: rotated.client, token: rotated.token, tokens: settings.tokensMap() });
 }));
 
+// Harga per model (USD per 1 juta token) — bahan estimasi biaya & penegakan budget pool.
+app.get('/api/settings/pricing', wrap((req, res) => {
+  res.json({ ok: true, pricing: settings.pricingMap() });
+}));
+
+app.put('/api/settings/pricing', wrap((req, res) => {
+  const raw = req.body && req.body.pricing !== undefined ? req.body.pricing : req.body;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return bad(res, 400, 'pricing harus objek { "nama model": { prompt, completion } }');
+  }
+  for (const [model, v] of Object.entries(raw)) {
+    if (!String(model || '').trim()) return bad(res, 400, 'nama model tidak boleh kosong');
+    const obj = typeof v === 'number' ? { prompt: v, completion: v } : v;
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      return bad(res, 400, 'harga model "' + model + '" harus angka atau { prompt, completion }');
+    }
+    for (const f of ['prompt', 'completion']) {
+      const n = Number(obj[f]);
+      if (!Number.isFinite(n) || n < 0) return bad(res, 400, 'harga "' + f + '" model "' + model + '" harus angka >= 0');
+    }
+  }
+  res.json({ ok: true, pricing: settings.setPricing(raw) });
+}));
+
 /* ---------------- deteksi CLI/agent & monitoring ---------------- */
 let clientsCache = null;
 
@@ -1034,7 +1072,7 @@ app.post('/api/clients/scan', wrap(async (req, res) => {
 }));
 
 app.get('/api/stats', wrap((req, res) => {
-  res.json(usage.stats({ range: String(req.query.range || 'today') }));
+  res.json(usage.stats({ range: String(req.query.range || 'today'), pricing: settings.pricingMap() }));
 }));
 
 /* ---------------- mount gateway & errors ---------------- */
