@@ -1,14 +1,14 @@
 # Kyklóo
 
-Dashboard lokal + gateway OpenAI-compatible untuk mengelola banyak API key per model, lengkap dengan deteksi CLI/AI agent terpasang, token akses per CLI, dan monitoring pemakaian token. (Versi `0.3.0`.)
+Dashboard lokal + gateway OpenAI-compatible untuk mengelola banyak API key per model, lengkap dengan deteksi CLI/AI agent terpasang, token akses per CLI, dan monitoring pemakaian token. (Versi `0.4.0`.)
 
 Satu proses Express (`server.js`, port `3000`) melayani tiga hal sekaligus:
 
 | Bagian | Path | Fungsi |
 |---|---|---|
-| Dashboard | `/` | 3 tab: **Models & Keys** (termasuk seksi Providers), **Pakai di CLI**, **Monitoring** |
+| Dashboard | `/` | 4 tab: **Models & Keys** (termasuk seksi Providers), **Pakai di CLI**, **Monitoring**, **Playground** |
 | Management API | `/api/*` | CRUD provider, pool, key, test key, ambil model, connect CLI, token per CLI, deteksi CLI, statistik pemakaian |
-| Gateway OpenAI-compatible | `/v1/*` | `/v1/models` + `/v1/chat/completions` dengan rotasi key round-robin, auth per-CLI, dan pencatatan usage |
+| Gateway OpenAI-compatible | `/v1/*` | `/v1/models` + `/v1/chat/completions` + `/v1/embeddings` dengan rotasi key round-robin, auth per-CLI, dan pencatatan usage |
 
 CLI agent (Kilo CLI, OpenCode, atau apa pun yang mendukung `OPENAI_BASE_URL`) mengarah ke gateway ini. Gateway memilih key dari pool secara bergiliran; key yang kena limit/error otomatis di-cooldown dan request langsung dicoba dengan key berikutnya. Setiap request dicatat ke `usage.jsonl` dan diberi label CLI pemilik token.
 
@@ -179,6 +179,12 @@ curl http://127.0.0.1:3000/v1/chat/completions \
   -H "Authorization: Bearer ir-..." \
   -H "Content-Type: application/json" \
   -d '{"model":"deepseek-chat","messages":[{"role":"user","content":"halo"}]}'
+
+# embeddings (input: string atau array string)
+curl http://127.0.0.1:3000/v1/embeddings \
+  -H "Authorization: Bearer ir-..." \
+  -H "Content-Type: application/json" \
+  -d '{"model":"deepseek-chat","input":["halo","dunia"]}'
 ```
 
 Bentuk error mengikuti format OpenAI:
@@ -189,7 +195,7 @@ Bentuk error mengikuti format OpenAI:
 
 ### Pencatatan Usage (`usage.jsonl`)
 
-Setiap request `/v1/chat/completions` yang terautentikasi menulis satu baris JSON ke `usage.jsonl` (append-only, nol dependensi). Field:
+Setiap request `/v1/chat/completions` dan `/v1/embeddings` yang terautentikasi menulis satu baris JSON ke `usage.jsonl` (append-only, nol dependensi). Field:
 
 ```json
 {
@@ -229,10 +235,15 @@ Tab **Monitoring** di dashboard menampilkan:
 - **KPI**: total request, token in/out, error rate, rata-rata latensi, rata-rata TTFT, total failover & cooldown, **estimasi biaya** (harga model × token).
 - **Harga per 1M Token (USD)** — editor harga model langsung di dashboard (nama model + harga prompt/completion per 1M token); bahan estimasi biaya & budget pool.
 - **Connection Pool → Model** — diagram connection per pool (pilih via chip): logo provider + node model, garis connection **menyala** saat model sedang dipakai aktif (request ≤ 15 menit terakhir, dari `usage.jsonl`). Murni ilustrasi dari data yang sudah ada — **tanpa panggilan API ke upstream/key model**.
-- **Grafik token in/out** per bucket waktu (jam untuk `today`/`24h`, hari untuk `7d`/`30d`/`all`) dan **tabel 30 aktivitas terbaru** — selalu tampil.
+- **Grafik token in/out** per bucket waktu (jam untuk `today`/`24h`, hari untuk `7d`/`30d`/`all`) dengan toggle mode **Token | Biaya** (mode Biaya = estimasi biaya per bucket dari harga model), dan **tabel 30 aktivitas terbaru** — selalu tampil.
 - Grup can-fold (collapsed default): **Kesehatan pool & key + latensi**, **atribusi per CLI + event failover/cooldown**, **CLI terdeteksi + router lokal**.
 - Filter rentang (`today`, `24h`, `7d`, `30d`, `all`) dan refresh otomatis tiap 10 detik selama tab aktif. Statistik (`/api/stats` + `/api/pools`) dipoll tiap 10 detik; hasil deteksi CLI (`/api/clients`, memuat probe router) hanya di-refresh bila sudah lebih dari 30 detik supaya tidak membebani.
 - Ganti rentang saat request lama masih berjalan aman: respons lama dibuang (seq counter), hasil akhir selalu sesuai rentang terakhir yang dipilih.
+
+## Playground & Auto Key-Health
+
+- **Playground** (tab ke-4) — tes pool & model langsung dari dashboard tanpa menghubungkan CLI: pilih pool/model (nama pool = model default; `<pool>:<modelId>` untuk model lain), chat streaming/non-streaming, **biaya per request** (harga model × token respons), riwayat sesi (maks 20 entri). Shortcut: `Ctrl/Cmd+Enter` untuk kirim.
+- **Auto key-health** — saat aktif (default), semua key pool di-test terjadwal via `GET <baseURL>/models`: `lastTestedAt`/`lastError` diperbarui dan cooldown key sehat dibersihkan — key mati ketahuan sebelum request user gagal. Setel via env: `KEY_HEALTH_ENABLED` (default `true`) dan `KEY_HEALTH_INTERVAL_MS` (default `900000` = 15 menit, min `1000`). Statistik round terakhir tersedia di `/api/cli-info` (`keyHealth`).
 
 ## Deteksi CLI Otomatis
 
