@@ -1,0 +1,54 @@
+{
+  "pools": {
+    "deepseek-chat": {
+      "name": "deepseek-chat",
+      "type": "single",
+      "source": "deepseek",
+      "baseURL": "https://api.deepseek.com/v1",
+      "model": "deepseek-chat",
+      "keys": [
+        { "value": "sk-isi-api-key-pertama-anda", "used": 0, "cooldownUntil": 0, "lastError": "", "lastUsedAt": 0, "lastTestedAt": 0, "addedAt": 0 },
+        { "value": "sk-isi-api-key-kedua-anda", "used": 0, "cooldownUntil": 0, "lastError": "", "lastUsedAt": 0, "lastTestedAt": 0, "addedAt": 0 }
+      ]
+    },
+    "qwen-inferway": {
+      "name": "qwen-inferway",
+      "type": "single",
+      "source": "inferway",
+      "baseURL": "https://api.inferway.ai/v1",
+      "model": "qwen/qwen4-35b-a3b-uncensored",
+      "keys": [
+        { "value": "sk-isi-api-key-inferway-anda", "used": 0, "cooldownUntil": 0, "lastError": "", "lastUsedAt": 0, "lastTestedAt": 0, "addedAt": 0 }
+      ]
+    },
+    "mix-coding": {
+      "name": "mix-coding",
+      "type": "mix",
+      "source": "collab",
+      "baseURL": "https://api.inferway.ai/v1",
+      "model": "",
+      "keys": [
+        { "value": "sk-isi-key-kilo", "model": "qwen3-coder", "baseURL": "https://api.kilo.example/v1", "source": "kilo", "used": 0, "cooldownUntil": 0, "lastError": "", "lastUsedAt": 0, "lastTestedAt": 0, "addedAt": 0 },
+        { "value": "sk-isi-key-freebuff", "model": "deepseek-v4.1-flash", "baseURL": "https://freebuff.llm.pm/v1", "source": "freebuff", "used": 0, "cooldownUntil": 0, "lastError": "", "lastUsedAt": 0, "lastTestedAt": 0, "addedAt": 0 },
+        { "value": "sk-isi-key-qwen", "model": "qwen-max", "baseURL": "https://dashscope.aliyuncs.com/compatible-mode/v1", "source": "qwen", "used": 0, "cooldownUntil": 0, "lastError": "", "lastUsedAt": 0, "lastTestedAt": 0, "addedAt": 0 }
+      ]
+    },
+    "split-orchestrator": {
+      "name": "split-orchestrator",
+      "type": "split",
+      "source": "orchestrator",
+      "baseURL": "https://api.inferway.ai/v1",
+      "model": "",
+      "split": {
+        "strategy": "decompose",
+        "retry": 2,
+        "planner": { "model": "gpt-4o", "baseURL": "https://api.openai.com/v1", "apiKey": "sk-isi-api-key-planner" },
+        "merge": { "model": "gpt-4o", "baseURL": "https://api.openai.com/v1", "apiKey": "sk-isi-api-key-planner" }
+      },
+      "keys": [
+        { "value": "sk-isi-key-kilo", "model": "qwen3-coder", "baseURL": "", "source": "kilo", "used": 0, "cooldownUntil": 0, "lastError": "", "lastUsedAt": 0, "lastTestedAt": 0, "addedAt": 0 },
+        { "value": "sk-isi-key-freebuff", "model": "deepseek-v4.1-flash", "baseURL": "https://freebuff.llm.pm/v1", "source": "freebuff", "used": 0, "cooldownUntil": 0, "lastError": "", "lastUsedAt": 0, "lastTestedAt": 0, "addedAt": 0 }
+      ]
+    }
+  }
+}

@@ -1,0 +1,72 @@
+// test-usage.mjs — unit test lib/usage.js: record/stats, cache, rotasi .1, baris rusak, rentang waktu.
+import fs from 'fs';
+import path from 'path';
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
+const { createUsage } = require('../lib/usage.js');
+
+const SB = '/tmp/opencode/iw/usage-unit';
+fs.rmSync(SB, { recursive: true, force: true });
+fs.mkdirSync(SB, { recursive: true });
+
+let pass = 0, fail = 0;
+function check(name, cond, info = '') {
+  if (cond) { pass++; console.log('PASS  ' + name); }
+  else { fail++; console.log('FAIL  ' + name + (info ? ' :: ' + info : '')); }
+}
+
+// ---------- record + stats + cache ----------
+const file = path.join(SB, 'usage.jsonl');
+const usage = createUsage({ filePath: file });
+check('record pertama true', usage.record({ pool: 'p1', client: 'default', status: 200, ok: true, latencyMs: 100, ttftMs: 40, prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, source: 'upstream', stream: false, failovers: 0, cooling: 0, error: '' }) === true);
+let st = usage.stats({ range: 'today' });
+check('stats awal: 1 request, total token 15', st.totals.requests === 1 && st.totals.total_tokens === 15 && st.totals.ok === 1, JSON.stringify(st.totals));
+usage.record({ pool: 'p2', client: 'kilo', status: 429, ok: false, latencyMs: 200, ttftMs: null, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, source: 'upstream', stream: false, failovers: 1, cooling: 1, error: 'rate limited' });
+st = usage.stats({ range: 'today' });
+check('stats setelah record kedua (cache invalid): 2 request, 1 error', st.totals.requests === 2 && st.totals.errors === 1 && st.totals.error_rate === 50 && st.totals.failovers === 1 && st.totals.cooling === 1 && st.totals.clients === 2, JSON.stringify(st.totals));
+check('byClient & byPool terisi', st.byClient.length === 2 && st.byPool.length === 2 && st.recent.length === 2 && st.recent[0].pool === 'p2', JSON.stringify({ c: st.byClient, p: st.byPool }));
+
+// cache hit mengembalikan objek sama (tidak parse ulang) selama file tak berubah
+const read1 = usage.readAll();
+const read2 = usage.readAll();
+check('readAll cache hit: array sama tanpa file berubah', read1 === read2 && read1.length === 2);
+
+// edit eksternal: baris rusak + baris valid baru -> cache invalid, baris rusak dilewati
+fs.appendFileSync(file, '{rusak setengah baris\n');
+fs.appendFileSync(file, JSON.stringify({ time: Date.now(), pool: 'p3', client: 'opencode', ok: true, status: 200, prompt_tokens: 4, completion_tokens: 2, total_tokens: 6, latencyMs: 50, ttftMs: 10, source: 'estimated', stream: true, failovers: 0, cooling: 0 }) + '\n');
+const read3 = usage.readAll();
+check('baris rusak dilewati, baris valid eksternal terbaca', read3.length === 3 && read3[2].pool === 'p3', 'len=' + read3.length);
+st = usage.stats({ range: 'today' });
+check('stats memuat baris eksternal + estimated/upstream', st.totals.requests === 3 && st.totals.estimated_requests === 1 && st.totals.upstream_requests === 2 && st.totals.total_tokens === 21, JSON.stringify(st.totals));
+
+// ---------- rotasi .1 (bounded) ----------
+const rotFile = path.join(SB, 'rot.jsonl');
+const rot = createUsage({ filePath: rotFile, maxBytes: 260 });
+for (let i = 0; i < 4; i++) {
+  rot.record({ pool: 'rot-' + i, client: 'default', status: 200, ok: true, latencyMs: 1, ttftMs: 1, prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, source: 'upstream', stream: false });
+}
+check('rotasi: arsip rot.jsonl.1 dibuat', fs.existsSync(rotFile + '.1'));
+const rotActive = fs.readFileSync(rotFile, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+check('rotasi: file aktif hanya event terbaru', rotActive.length === 1 && rotActive[0].pool === 'rot-3', JSON.stringify(rotActive.map(e => e.pool)));
+const rotStats = rot.stats({ range: 'all' });
+check('rotasi: stats tidak menghitung arsip .1', rotStats.totals.requests === 1 && rotStats.totals.total_tokens === 2, JSON.stringify(rotStats.totals));
+
+// ---------- rentang waktu ----------
+const rangeFile = path.join(SB, 'range.jsonl');
+const rUsage = createUsage({ filePath: rangeFile });
+const DAY = 24 * 60 * 60 * 1000;
+rUsage.record({ time: Date.now(), pool: 'baru', ok: true, status: 200, prompt_tokens: 2, completion_tokens: 1, total_tokens: 3, latencyMs: 10 });
+rUsage.record({ time: Date.now() - 40 * DAY, pool: 'lama', ok: true, status: 200, prompt_tokens: 5, completion_tokens: 5, total_tokens: 10, latencyMs: 10 });
+const today = rUsage.stats({ range: 'today' });
+const d24 = rUsage.stats({ range: '24h' });
+const d7 = rUsage.stats({ range: '7d' });
+const d30 = rUsage.stats({ range: '30d' });
+const all = rUsage.stats({ range: 'all' });
+check('range today/24h/7d/30d hanya event baru', today.totals.requests === 1 && d24.totals.requests === 1 && d7.totals.requests === 1 && d30.totals.requests === 1, JSON.stringify([today.totals.requests, d24.totals.requests, d7.totals.requests, d30.totals.requests]));
+check('range all memuat event lama (40 hari)', all.totals.requests === 2 && all.totals.total_tokens === 13, JSON.stringify(all.totals));
+check('range invalid fallback today', rUsage.stats({ range: 'bogus' }).range === 'today');
+check('tanpa file stats kosong', createUsage({ filePath: path.join(SB, 'tidak-ada.jsonl') }).stats({ range: 'today' }).totals.requests === 0);
+
+console.log(`\n=== HASIL USAGE UNIT: ${pass} PASS, ${fail} FAIL ===`);
+process.exit(fail ? 1 : 0);

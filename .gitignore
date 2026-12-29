@@ -1,0 +1,29 @@
+# data lokal (berisi API key & token) — jangan di-commit
+pools.json
+settings.json
+usage.jsonl
+usage.jsonl.1
+"API KEY.txt"
+*.bak
+*.bak-*
+*.corrupt-*
+*.tmp-*
+*.log
+
+# env lokal (jangan commit; .env.example boleh)
+.env
+.env.*
+!.env.example
+
+# catatan key lokal owner — jangan commit
+"API KEY.txt"
+API KEY.txt
+
+# dependensi & artefak
+node_modules/
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# data container
+data/

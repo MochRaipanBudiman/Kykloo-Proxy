@@ -1,0 +1,50 @@
+# docker-compose.yml — Kyklóo production.
+# Jalankan:   docker compose up -d
+# Monitoring: docker compose --profile monitoring up -d  (Prometheus + Grafana)
+services:
+  kykloo:
+    build: .
+    image: kykloo:latest
+    container_name: kykloo
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      # Sesuaikan bila perlu:
+      # PUBLIC_URL: https://kykloo.example.com
+      # LOG_FORMAT: json
+      # RATE_LIMIT_MAX: "1000"
+      # RATE_LIMIT_GATE_MAX: "6000"
+      # BACKUP_MAX: "5"
+      # SSL_KEY_PATH: /app/data/tls/key.pem   # aktifkan TLS langsung (opsional)
+      # SSL_CERT_PATH: /app/data/tls/cert.pem
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+
+  # --- Nice-to-have: monitoring (profil opsional "monitoring") ---
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    profiles: ["monitoring"]
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    profiles: ["monitoring"]
+    ports:
+      - "3100:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin   # GANTI di production!
+    volumes:
+      - grafana-data:/var/lib/grafana
+    restart: unless-stopped
+
+volumes:
+  grafana-data:
