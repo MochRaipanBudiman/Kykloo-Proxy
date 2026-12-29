@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 // server.js — satu server: dashboard, /api/* (management), /v1/* (gateway key pool).
 // Production-ready: health check, metrics, structured logging, rate limit,
 // security headers, graceful shutdown, TLS opsional, backup ter-rotasi.

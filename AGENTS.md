@@ -33,11 +33,11 @@ Aplikasi lokal satu proses (port `3000`, listen `127.0.0.1`) yang menggabungkan:
 - `pools.json`, `settings.json`, `usage.jsonl*`: data lokal berisi API key/token/log — di-ignore, jangan di-commit.
 
 ## File Konfigurasi Terdeteksi
-- `package.json`: dependency `express`, script `start` / `proxy` / `dev` / `test` / `test:ui`, versi `0.1.0`.
-- `package-lock.json` (versi ikut `0.1.0`).
+- `package.json`: dependency `express`, script `start` / `proxy` / `dev` / `test` / `test:ui`, `bin` `kykloo` → `server.js` (npm install -g dari GitHub), versi `0.2.0`.
+- `package-lock.json` (versi ikut `0.2.0`).
 - `.gitignore`: `pools.json`, `settings.json`, `usage.jsonl`, `usage.jsonl.1`, `*.bak`, `*.bak-*`, `*.corrupt-*`, `*.tmp-*`, `node_modules/`, dll.
 - `README.md`: dokumentasi lengkap penggunaan, API, env, snippet CLI, monitoring, deteksi CLI.
-- `PRODUCTION-READINESS.md`: checklist kesiapan production (konfigurasi wajib, tambahan yang disarankan, open questions, handoff) — artefak lane product-capability.
+- `PRODUCTION-READINESS.md` dihapus dari repo (checklist internal lane product-capability); ringkasan kesiapan production hidup di README bagian **Deploy Production**.
 - `test/`: test sandbox — `test-usage.mjs` (unit usage), `test-units.mjs` (unit settings + clients/probe), `test-app.mjs` (API/gateway end-to-end, spawn server di port 3999 + mock upstream 4100), `test-proxy.mjs` (proxy 4001 + upstream 4101), `test-quick-connect.mjs` (preset + pool otomatis, port 3997), `test-prod.mjs` (production readiness: health/rate limit/headers/logging JSON/TLS/graceful shutdown/backup/metrics/config — 7 instance server sandbox, port 3996-3997), `uitest.mjs` (UI headless Chrome/CDP, port 3999; screenshot ke `/tmp/opencode/iw/*.png`), `uitest-fluid.mjs` (verifikasi layout fluid: overflow + jumlah kolom grid + audit clamping teks/tombol/judul/label di dalam kad, di 1440/1024/768/390px; server 3998 + upstream 4108 + Chrome 9334; screenshot `fluid-*.png`). Script: `npm test` (backend, termasuk test-prod), `npm run test:ui`, `npm run test:fluid`, `npm run test:prod`.
 - `AGENTS.md`: file ini.
 - Config CLI yang disentuh (di luar proyek):

@@ -1,8 +1,11 @@
 {
   "name": "kykloo",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Dashboard + gateway key-pool OpenAI-compatible: rotasi API key round-robin, fallback otomatis, deteksi CLI otomatis, token per CLI, monitoring token & latensi",
   "main": "server.js",
+  "bin": {
+    "kykloo": "server.js"
+  },
   "scripts": {
     "start": "node server.js",
     "proxy": "node proxy.js",

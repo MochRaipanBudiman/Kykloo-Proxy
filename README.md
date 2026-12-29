@@ -1,6 +1,6 @@
 # Kyklóo
 
-Dashboard lokal + gateway OpenAI-compatible untuk mengelola banyak API key per model, lengkap dengan deteksi CLI/AI agent terpasang, token akses per CLI, dan monitoring pemakaian token. (Versi `0.1.0`.)
+Dashboard lokal + gateway OpenAI-compatible untuk mengelola banyak API key per model, lengkap dengan deteksi CLI/AI agent terpasang, token akses per CLI, dan monitoring pemakaian token. (Versi `0.2.0`.)
 
 Satu proses Express (`server.js`, port `3000`) melayani tiga hal sekaligus:
 
@@ -13,6 +13,25 @@ Satu proses Express (`server.js`, port `3000`) melayani tiga hal sekaligus:
 CLI agent (Kilo CLI, OpenCode, atau apa pun yang mendukung `OPENAI_BASE_URL`) mengarah ke gateway ini. Gateway memilih key dari pool secara bergiliran; key yang kena limit/error otomatis di-cooldown dan request langsung dicoba dengan key berikutnya. Setiap request dicatat ke `usage.jsonl` dan diberi label CLI pemilik token.
 
 Dashboard-nya **responsif/adaptif**: daftar provider, pool, token CLI, dan panel monitoring menyusun kolom otomatis mengikuti lebar layar (multi-kolom saat lega, menyempit saat layar kecil) tanpa overflow horizontal — nyaman di desktop, *split-screen*, maupun ponsel.
+
+## Install
+
+**Tarik langsung dari repo GitHub** (npm global → command `kykloo`):
+
+```bash
+npm install -g github:MochRaipanBudiman/Kykloo-Proxy         # terbaru dari branch main
+npm install -g github:MochRaipanBudiman/Kykloo-Proxy#v0.2.0  # pin ke release v0.2.0
+kykloo   # jalankan dashboard + gateway (entry point sama dengan npm start)
+```
+
+**Docker**: `docker compose up -d` → http://127.0.0.1:3000 (lihat [Deploy Production](#deploy-production)).
+
+**Dari source** (tanpa install global):
+
+```bash
+git clone https://github.com/MochRaipanBudiman/Kykloo-Proxy.git
+cd Kykloo-Proxy && npm install && npm start
+```
 
 ## Jalankan
 
