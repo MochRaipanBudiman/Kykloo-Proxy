@@ -534,6 +534,17 @@ check('T-UI: edit pool multi-model → textarea models prefill 3 baris', await e
   card.querySelector('[data-act="edit"]').click();
   const ta = card.querySelector('[data-f="edit-models"]');
   return ta ? ta.value.split('\\n').filter(s => s.trim()).length : 0;`) === 3);
+check('T-UI: monitoring punya diagram connection pool → model', await ev(`${WAIT}
+  document.getElementById('tab-monitor').click();
+  const svg = await waitFor(() => document.querySelector('#conn-diagram svg'), 6000);
+  return !!svg;`));
+check('T-UI: pilih pool multi-ui → 3 node model + 3 garis connection', await ev(`${WAIT}
+  const chip = document.querySelector('#conn-pools [data-conn="multi-ui"]');
+  chip.click();
+  const svg = document.querySelector('#conn-diagram svg');
+  return svg ? svg.querySelectorAll('.conn-model-node').length + '/' + svg.querySelectorAll('.conn-line').length : '0/0';`) === '3/3');
+check('T-UI: meta diagram = jumlah model + aktif (15 mnt)', await ev(`return /\\d+ model · \\d+ aktif \\(15 mnt\\)/.test(document.getElementById('conn-meta').textContent)`));
+check('T-UI: logo provider inline SVG tampil di diagram', await ev(`return document.querySelectorAll('#conn-diagram svg .conn-node > g[transform]').length >= 4`));
 
 check('tidak ada error console / exception JS (desktop + mobile)', errors.length === 0, errors.join(' | '));
 console.log('desktop phase runtime errors:', deskErrors.length ? deskErrors : 'none');

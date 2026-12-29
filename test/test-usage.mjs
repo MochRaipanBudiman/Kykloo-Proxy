@@ -40,6 +40,15 @@ check('baris rusak dilewati, baris valid eksternal terbaca', read3.length === 3 
 st = usage.stats({ range: 'today' });
 check('stats memuat baris eksternal + estimated/upstream', st.totals.requests === 3 && st.totals.estimated_requests === 1 && st.totals.upstream_requests === 2 && st.totals.total_tokens === 21, JSON.stringify(st.totals));
 
+// ---------- byModel (pool+model) — bahan diagram connection monitoring ----------
+usage.record({ pool: 'p1', model: 'gpt-4o', client: 'default', status: 200, ok: true, latencyMs: 50, ttftMs: 20, prompt_tokens: 4, completion_tokens: 2, total_tokens: 6, source: 'upstream', stream: false, failovers: 0, cooling: 0, error: '' });
+usage.record({ pool: 'p1', model: 'claude', client: 'kilo', status: 200, ok: true, latencyMs: 60, ttftMs: 25, prompt_tokens: 6, completion_tokens: 3, total_tokens: 9, source: 'upstream', stream: false, failovers: 0, cooling: 0, error: '' });
+st = usage.stats({ range: 'today' });
+const bmGpt = st.byModel.find(b => b.pool === 'p1' && b.model === 'gpt-4o');
+const bmCl = st.byModel.find(b => b.pool === 'p1' && b.model === 'claude');
+check('byModel: agregat per pool+model (requests/tokens/lastUsedAt)', bmGpt && bmGpt.requests === 1 && bmGpt.total_tokens === 6 && bmCl && bmCl.requests === 1 && bmCl.total_tokens === 9 && bmGpt.lastUsedAt > 0, JSON.stringify(st.byModel.filter(b => b.pool === 'p1')));
+check('byModel: event tanpa model dikelompokkan "(tanpa model)"', st.byModel.some(b => b.pool === 'p1' && b.model === '(tanpa model)'), JSON.stringify(st.byModel.map(b => b.pool + '::' + b.model)));
+
 // ---------- rotasi .1 (bounded) ----------
 const rotFile = path.join(SB, 'rot.jsonl');
 const rot = createUsage({ filePath: rotFile, maxBytes: 260 });
