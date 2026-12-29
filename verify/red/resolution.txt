@@ -1,0 +1,25 @@
+# verify/red/resolution.txt — hasil run gagal untuk baris ledger 'resolution'
+# perintah: node verify/check-resolution.mjs
+# defect yang ditanam: resolveModel split naif pada colon pertama (pools[pn] + find id) — copy di /tmp/opencode/kykloo-mut, lib/gateway.js
+# tanggal: 2026-12-29T20:36:35+07:00
+
+PASS  [state] pool ternormalisasi punya shape lengkap
+PASS  [state] entri model ternormalisasi {id, model, baseURL}
+PASS  [state] pool tanpa models[] diturunkan dari field model (kompat mundur)
+PASS  [state] pool tanpa model & tanpa models → id = nama pool
+PASS  [pre] normalizeModel menolak input kosong
+PASS  [pre] normalizePool melewatkan entri model invalid & duplikat
+PASS  [post] nama pool persis → model default (models[0])
+PASS  [post] pool single-model lama → model dari field model
+PASS  [post] <pool>:<modelId> → entri yang cocok
+FAIL  [post] nama pool mengandung colon → id kandidat penuh tetap resolve: pool: dapat null, harap "freebuff:flash"
+PASS  [post] model id tidak dikenal → null (404 di pemanggil)
+PASS  [post] pool tidak dikenal → null
+PASS  [trans] case-sensitive: ID beda huruf besar/kecil tidak resolve
+PASS  [inv] invariant: pool.model selalu cermin models[0].model
+PASS  [inv] invariant: poolModels selalu ≥1 entri untuk pool ternormalisasi
+PASS  [inv] invariant: ids unik dalam satu pool
+PASS  [live] resolveModel tidak throw untuk input ekstrem
+
+=== resolution: 16 PASS, 1 FAIL (level: sampled, fungsi asli resolveModel/normalizePool) ===
+  - [post] nama pool mengandung colon → id kandidat penuh tetap resolve: pool: dapat null, harap "freebuff:flash"

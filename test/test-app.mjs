@@ -767,6 +767,67 @@ check('T25 import keys string multiline dipecah', r.status === 200 && r.data.add
 r = await api('/api/pools');
 check('T25 pool hasil import tampil di GET /api/pools', r.status === 200 && r.data.pools['imp-a'] && r.data.pools['imp-array'] && r.data.pools['imp-single'], JSON.stringify(Object.keys(r.data.pools)));
 
+// ===== T26: pool multi-model (N model berbagi keys, tambah setelah launch) =====
+r = await api('/api/pools', 'POST', { name: 'multi-a', baseURL: UP, keys: ['sk-mm-1', 'sk-mm-2'], models: ['gpt-4o', { id: 'claude', model: 'claude-sonnet' }, 'gemini-pro'] });
+check('T26 POST pool models[]: ternormalisasi + model = cermin models[0]', r.status === 200 && r.data.pool.models.length === 3 && r.data.pool.model === 'gpt-4o' && r.data.pool.models[1].model === 'claude-sonnet', JSON.stringify(r.data.pool && r.data.pool.models));
+
+r = await api('/v1/models', 'GET', undefined, newToken);
+const mmIds = (r.data.data || []).filter(m => m.id.startsWith('multi-a')).map(m => m.id + '=' + m.upstream_model);
+check('T26 /v1/models: entri nama pool + <pool>:<modelId> per model', mmIds.join(' ') === 'multi-a=gpt-4o multi-a:claude=claude-sonnet multi-a:gemini-pro=gemini-pro', mmIds.join(' '));
+
+received.length = 0;
+let c = await chat('multi-a', newToken);
+check('T26 chat nama pool → model default upstream (gpt-4o)', c.status === 200 && received.length === 1 && received[0].model === 'gpt-4o', JSON.stringify(received[received.length - 1] || null));
+c = await chat('multi-a:claude', newToken);
+check('T26 chat <pool>:<id> → model entri itu (claude-sonnet)', c.status === 200 && received[received.length - 1].model === 'claude-sonnet', JSON.stringify(received[received.length - 1] || null));
+c = await chat('multi-a:gemini-pro', newToken);
+check('T26 chat model lain → gemini-pro', c.status === 200 && received[received.length - 1].model === 'gemini-pro', JSON.stringify(received[received.length - 1] || null));
+
+const mmUsageLines = fs.readFileSync(USAGE, 'utf8').trim().split('\n').map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+const mmUsage = mmUsageLines.filter(u => u.pool === 'multi-a').map(u => u.model);
+check('T26 usage.jsonl: pool=multi-a, model per entri (bahan byModel)', mmUsage.includes('gpt-4o') && mmUsage.includes('claude-sonnet') && mmUsage.includes('gemini-pro'), mmUsage.join(','));
+
+r = await api('/api/pools/multi-a/models', 'POST', { model: 'llama-3' });
+const keysBefore = readPools().pools['multi-a'].keys.map(k => k.value).join(',');
+check('T26 POST model setelah launch: keys tidak tersentuh', r.status === 200 && r.data.added.length === 1 && keysBefore === 'sk-mm-1,sk-mm-2' && readPools().pools['multi-a'].models.length === 4, JSON.stringify(r.data));
+r = await api('/v1/models', 'GET', undefined, newToken);
+check('T26 model baru langsung terlihat di /v1/models tanpa restart', (r.data.data || []).some(m => m.id === 'multi-a:llama-3' && m.upstream_model === 'llama-3'));
+c = await chat('multi-a:llama-3', newToken);
+check('T26 chat model baru → upstream llama-3', c.status === 200 && received[received.length - 1].model === 'llama-3');
+
+r = await api('/api/pools/multi-a/models', 'POST', { model: 'llama-3' });
+check('T26 model id duplikat → 409', r.status === 409 && /sudah ada/i.test(r.data.error || ''), JSON.stringify(r.data));
+r = await api('/api/pools/multi-a/models', 'POST', {});
+check('T26 model tanpa id/nama → 400', r.status === 400, JSON.stringify(r.data));
+
+r = await api('/api/pools/multi-a/models/claude', 'DELETE');
+check('T26 DELETE model → hilang, default tetap gpt-4o', r.status === 200 && r.data.removed === 'claude' && r.data.pool.models.length === 3 && r.data.pool.model === 'gpt-4o', JSON.stringify(r.data.pool && r.data.pool.models));
+
+r = await api('/api/pools', 'POST', { name: 'solo-mm', baseURL: UP, keys: ['sk-solo'], model: 'gpt-4o' });
+r = await api('/api/pools/solo-mm/models', 'DELETE');
+check('T26 DELETE model tanpa id → 404 (rute butuh model id)', r.status === 404, String(r.status));
+// model default solo-mm bert ID "gpt-4o" → masih 1 model, tidak boleh dihapus
+r = await api('/api/pools/solo-mm/models/gpt-4o', 'DELETE');
+check('T26 hapus model terakhir → 400 (pool harus ≥1 model)', r.status === 400 && /minimal satu model/i.test(r.data.error || ''), JSON.stringify(r.data));
+
+r = await api('/api/pools', 'POST', { name: 'colon:pool', baseURL: UP, keys: ['sk-colon'], models: ['m1', 'm2'] });
+c = await chat('colon:pool:m2', newToken);
+check('T26 nama pool mengandung colon → <pool>:<modelId> tetap resolve', r.status === 200 && c.status === 200 && received[received.length - 1].model === 'm2', JSON.stringify(received[received.length - 1] || null));
+
+r = await api('/api/pools', 'POST', { name: 'bad-models', baseURL: UP, keys: ['k'], models: 'bukan-array' });
+check('T26 models bukan array → 400', r.status === 400 && /array/i.test(r.data.error || ''), JSON.stringify(r.data));
+r = await api('/api/pools', 'POST', { name: 'bad-models2', baseURL: UP, keys: ['k'], models: ['a', 'a'] });
+check('T26 model id duplikat saat create → 400', r.status === 400 && /duplikat/i.test(r.data.error || ''), JSON.stringify(r.data));
+r = await api('/api/pools', 'POST', { name: 'bad-models3', baseURL: UP, keys: ['k'], models: [{ model: 'x', baseURL: 'bukan-url' }] });
+check('T26 baseURL model invalid → 400', r.status === 400 && /http/i.test(r.data.error || ''), JSON.stringify(r.data));
+
+r = await api('/api/pools', 'GET');
+const legacyPool = r.data.pools['imp-b']; // pool lama tanpa models[] (dibuat T25)
+check('T26 kompat mundur: pool lama dapat models[] turunan', legacyPool && Array.isArray(legacyPool.models) && legacyPool.models.length === 1 && legacyPool.models[0].id === 'imp-b', JSON.stringify(legacyPool && legacyPool.models));
+
+r = await api('/api/pools/multi-a/models/bukan-adal', 'DELETE');
+check('T26 DELETE model tak dikenal → 404', r.status === 404, JSON.stringify(r.data));
+
 console.log(`\n=== HASIL: ${pass} PASS, ${fail} FAIL ===`);
 if (fail) console.log('--- server log ---\n' + log.join(''));
 app.kill('SIGKILL');

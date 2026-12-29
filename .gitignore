@@ -27,3 +27,7 @@ Thumbs.db
 
 # data container
 data/
+
+# 100x run notes (manual bookkeeping; ledger verify/ ikut git)
+.100x
+

@@ -1,0 +1,2 @@
+id	kind	property	covers	command	level	status	note
+resolution	properties	resolveModel memetakan body.model ke tepat satu pool+model: nama pool → models[0]; "<pool>:<id>" → entri cocok; selain itu null — dan pool.model selalu cermin models[0].model	lib/store.js lib/gateway.js	node verify/check-resolution.mjs	sampled	holds	defect split-naif colon tertangkap (verify/red/resolution.txt); 17 PASS pada kode asli

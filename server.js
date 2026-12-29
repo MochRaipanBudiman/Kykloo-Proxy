@@ -6,7 +6,7 @@ const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const path = require('path');
-const { createPoolStore, normalizeKey, normalizePool, normalizeSplit } = require('./lib/store');
+const { createPoolStore, normalizeKey, normalizePool, normalizeSplit, normalizeModel, poolModels } = require('./lib/store');
 const { createSettings, isValidClientId } = require('./lib/settings');
 const { createGateway, normalizeEndpoint } = require('./lib/gateway');
 const { createUsage } = require('./lib/usage');
@@ -188,13 +188,31 @@ function endpointUrl() {
 
 function routerEntry(target) {
   const models = {};
-  for (const pool of Object.values(store.read().pools)) models[pool.name] = { name: pool.name };
+  for (const pool of Object.values(store.read().pools)) {
+    // Entri nama pool = model default; model tambahan = "<pool>:<modelId>" (sama dengan /v1/models).
+    for (const e of poolModelEntries(pool)) models[e.id] = { name: e.name };
+  }
   return {
     npm: ROUTER_NPM,
     name: ROUTER_ENTRY_NAME,
     options: { baseURL: endpointUrl(), apiKey: settings.ensureToken(target) },
     models
   };
+}
+
+// ID + nama model per pool untuk config CLI: nama pool (model default) + "<pool>:<modelId>".
+function poolModelEntries(pool) {
+  const list = pool.models && pool.models.length ? pool.models : [{ id: pool.model || pool.name, model: pool.model || pool.name }];
+  const out = [{ id: pool.name, name: pool.name }];
+  for (const m of list.slice(1)) out.push({ id: pool.name + ':' + m.id, name: m.model || m.id });
+  return out;
+}
+
+// Seluruh ID model pool — dipakai deteksi stale CLI agar config dibandingkan lengkap.
+function allModelIds() {
+  const out = [];
+  for (const pool of Object.values(store.read().pools)) out.push(...poolModelEntries(pool).map(e => e.id));
+  return out;
 }
 
 /* ---------------- response / error helpers ---------------- */
@@ -213,6 +231,25 @@ function parseKeyList(input) {
     out.push(k);
   }
   return { keys: out };
+}
+
+// Daftar model untuk pool multi-model: entri string polos atau { id?, model?, baseURL? }.
+// id = segmen setelah "<pool>:" (default = model); baseURL = override opsional per model.
+function parseModelList(input) {
+  if (input === undefined) return { models: [] };
+  if (!Array.isArray(input)) return { error: 'models harus berupa array' };
+  const out = [];
+  const seen = new Set();
+  for (const entry of input) {
+    const m = normalizeModel(entry);
+    if (!m) continue;
+    if (seen.has(m.id)) return { error: 'Model id duplikat dalam satu pool: ' + m.id };
+    if (m.baseURL && !isHttpUrl(normalizeEndpoint(m.baseURL))) return { error: 'Base URL model "' + m.id + '" harus diawali http:// atau https://' };
+    seen.add(m.id);
+    out.push(m);
+  }
+  if (out.length > 50) return { error: 'Terlalu banyak model dalam satu pool (maks 50)' };
+  return { models: out };
 }
 
 function mergeKeys(prevKeys, incoming) {
@@ -373,10 +410,14 @@ app.post('/api/pools', wrap((req, res) => {
   if (existing.pools[name]) return bad(res, 409, 'Pool dengan nama "' + name + '" sudah ada');
   const parsed = parseKeyList(body.keys === undefined ? [] : body.keys);
   if (parsed.error) return bad(res, 400, parsed.error);
+  const parsedModels = parseModelList(body.models);
+  if (parsedModels.error) return bad(res, 400, parsedModels.error);
+  // Pool multi-model: models[] dipakai apa adanya; tanpa models → satu model dari field `model`/nama.
+  const models = parsedModels.models.length ? parsedModels.models : [{ id: model, model, baseURL: '' }];
   const anyMemberBase = parsed.keys.some(k => k.baseURL && /^https?:\/\//i.test(k.baseURL));
   if (!baseURL && !anyMemberBase) return bad(res, 400, 'Base URL pool wajib diisi (atau isi baseURL per key untuk pool mix)');
   store.mutate(d => {
-    d.pools[name] = { name, type, source, baseURL, model, split: normalizeSplit(body.split), keys: parsed.keys };
+    d.pools[name] = { name, type, source, baseURL, model: models[0].model, models, split: normalizeSplit(body.split), keys: parsed.keys };
   });
   clientsCache = null; // daftar model pool berubah -> status stale klien harus dihitung ulang
   res.json({ ok: true, pool: store.read().pools[name] });
@@ -392,10 +433,21 @@ app.put('/api/pools/:name', wrap((req, res) => {
     if (!isHttpUrl(url)) return bad(res, 400, 'Base URL harus diawali http:// atau https://');
     current.baseURL = url;
   }
+  if (body.models !== undefined) {
+    const parsed = parseModelList(body.models);
+    if (parsed.error) return bad(res, 400, parsed.error);
+    if (!parsed.models.length) return bad(res, 400, 'Pool harus punya minimal satu model');
+    current.models = parsed.models;
+    current.model = parsed.models[0].model; // invariant: model = cermin models[0].model
+  }
   if (body.model !== undefined) {
     const model = String(body.model).trim();
     if (!model) return bad(res, 400, 'Model upstream tidak boleh kosong');
     current.model = model;
+    // Jaga invariant model === models[0].model saat default model diubah sendiri.
+    const models = current.models && current.models.length ? current.models.slice() : [{ id: model, model, baseURL: '' }];
+    models[0] = { ...models[0], model };
+    current.models = models;
   }
   if (body.type !== undefined) current.type = ['mix', 'split'].includes(body.type) ? body.type : 'single';
   if (body.source !== undefined) current.source = String(body.source).trim();
@@ -416,6 +468,44 @@ app.delete('/api/pools/:name', wrap((req, res) => {
   store.mutate(d => { delete d.pools[name]; });
   clientsCache = null; // pool dihapus -> model map klien bisa jadi stale
   res.json({ ok: true });
+}));
+
+// Tambah model ke pool yang sudah jalan tanpa restart — keys & status key tidak tersentuh.
+// Body: satu objek { id?, model, baseURL? } atau beberapa di bawah "models".
+app.post('/api/pools/:name/models', wrap((req, res) => {
+  const { name } = req.params;
+  const body = req.body || {};
+  const current = store.read().pools[name];
+  if (!current) return bad(res, 404, 'pool tidak ditemukan');
+  const parsed = parseModelList(body.models !== undefined ? body.models : [body]);
+  if (parsed.error) return bad(res, 400, parsed.error);
+  if (!parsed.models.length) return bad(res, 400, 'Model wajib diisi (field "model" atau "id")');
+  const existing = current.models && current.models.length ? current.models : poolModels(current);
+  const added = [];
+  for (const m of parsed.models) {
+    if (existing.some(x => x.id === m.id)) return bad(res, 409, 'Model id sudah ada di pool ini: ' + m.id);
+    existing.push(m);
+    added.push(m);
+  }
+  store.mutate(d => { d.pools[name].models = existing; d.pools[name].model = existing[0].model; });
+  clientsCache = null; // daftar model pool berubah -> status stale klien dihitung ulang
+  res.json({ ok: true, added, pool: store.read().pools[name] });
+}));
+
+// Hapus satu model dari pool. Model terakhir tidak boleh dihapus (pool harus punya minimal satu model).
+app.delete('/api/pools/:name/models/:id', wrap((req, res) => {
+  const { name } = req.params;
+  const id = String(req.params.id || '').trim();
+  const current = store.read().pools[name];
+  if (!current) return bad(res, 404, 'pool tidak ditemukan');
+  const models = current.models && current.models.length ? current.models : poolModels(current);
+  const idx = models.findIndex(m => m.id === id);
+  if (idx === -1) return bad(res, 404, 'model tidak ditemukan di pool ini: ' + id);
+  if (models.length <= 1) return bad(res, 400, 'Pool harus punya minimal satu model — hapus pool bila semua model ingin dibuang');
+  const next = models.filter((_, i) => i !== idx);
+  store.mutate(d => { d.pools[name].models = next; d.pools[name].model = next[0].model; });
+  clientsCache = null;
+  res.json({ ok: true, removed: id, pool: store.read().pools[name] });
 }));
 
 app.put('/api/pools/:name/keys', wrap((req, res) => {
@@ -927,7 +1017,7 @@ async function getClients(force) {
     port: PORT,
     excludePorts: [PROXY_PORT],
     tokens,
-    modelNames: Object.keys(store.read().pools),
+    modelNames: allModelIds(),
     env: process.env
   });
   return clientsCache;
