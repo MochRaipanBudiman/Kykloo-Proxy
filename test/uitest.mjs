@@ -633,6 +633,42 @@ const frRes = await ev(`${WAIT}
   return steps === 3 ? 'ok' : 'steps=' + steps + ' pools=' + Object.keys(list.pools || {}).join('/');`);
 check('T-QW: kartu panduan first-run saat pool kosong (3 langkah)', frRes === 'ok', String(frRes));
 
+/* ===== T-AUTH: gate first-run + setup password + ubah password ===== */
+check('T-AUTH: gate "Buat password" muncul saat belum ada password (first-run)', await ev(`${WAIT}
+  const g = document.getElementById('auth-gate');
+  return g && !g.hidden && !!document.getElementById('auth-setup-pw');`));
+const auSetup = await ev(`${WAIT}
+  document.getElementById('auth-setup-pw').value = 'uitest-password-1';
+  document.getElementById('auth-setup-pw2').value = 'uitest-password-1';
+  document.getElementById('auth-gate-form').requestSubmit();
+  const ok = await waitFor(() => document.getElementById('auth-gate').hidden, 6000);
+  if (!ok) return 'gate-tutup-gagal';
+  const d = await (await fetch('/api/auth/status')).json();
+  return d.configured === true ? 'ok' : JSON.stringify(d);`);
+check('T-AUTH: submit gate → password terset + gate tertutup', auSetup === 'ok', String(auSetup));
+const auApi = await ev(`const r = await fetch('/api/pools', { credentials: 'omit' }); return r.status;`);
+check('T-AUTH: /api tanpa cookie sesi → 401 login_required', auApi === 401, String(auApi));
+const auLogin = await ev(`${WAIT}
+  const r = await fetch('/login');
+  const t = await r.text();
+  return r.status === 200 && /type="password"/.test(t) ? 'ok' : 'status=' + r.status;`);
+check('T-AUTH: halaman /login tersedia (form password)', auLogin === 'ok', String(auLogin));
+const auBtn = await ev(`const b = document.getElementById('auth-change-btn'); return b && !b.hidden;`);
+check('T-AUTH: tombol "Ubah password" tampil setelah configured', auBtn === true, String(auBtn));
+const auChange = await ev(`${WAIT}
+  document.getElementById('auth-change-btn').click();
+  await new Promise(r => setTimeout(r, 200));
+  if (document.getElementById('auth-modal').hidden) return 'modal-tidak-kebuka';
+  document.getElementById('auth-cur-pw').value = 'uitest-password-1';
+  document.getElementById('auth-new-pw').value = 'uitest-password-2';
+  document.getElementById('auth-new-pw2').value = 'uitest-password-2';
+  document.getElementById('auth-modal-form').requestSubmit();
+  const ok = await waitFor(() => document.getElementById('auth-modal').hidden, 6000);
+  if (!ok) return 'modal-tutup-gagal';
+  const d = await (await fetch('/api/auth/status')).json();
+  return d.configured === true && d.authenticated === true ? 'ok' : JSON.stringify(d);`);
+check('T-AUTH: ubah password via modal → sukses + sesi baru aktif', auChange === 'ok', String(auChange));
+
 check('tidak ada error console / exception JS (desktop + mobile)', errors.length === 0, errors.join(' | '));
 console.log('desktop phase runtime errors:', deskErrors.length ? deskErrors : 'none');
 

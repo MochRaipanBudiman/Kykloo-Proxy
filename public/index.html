@@ -242,6 +242,12 @@ textarea{resize:vertical;min-height:120px}
 .pg-response{font-family:var(--mono);font-size:13px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;min-height:120px;max-height:340px;overflow:auto;color:var(--text)}
 .chart-modes{display:flex;gap:6px}
 .chart-mode-btn.is-active{color:var(--cyan);border-color:var(--cyan)}
+.auth-gate{position:fixed;inset:0;z-index:80;display:grid;place-items:center;background:rgba(6,10,16,.84);backdrop-filter:blur(4px);padding:16px}
+.auth-gate-card{width:min(420px,100%);background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px;box-shadow:0 18px 50px rgba(0,0,0,.45)}
+.auth-gate-card .field{margin-bottom:12px}
+.auth-gate-card label{display:block;font-size:12.5px;color:var(--muted);margin-bottom:5px}
+.auth-gate-card input{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line-2);background:var(--bg);color:var(--text);font-size:14px;font-family:var(--sans)}
+.auth-gate-card input:focus{outline:2px solid var(--cyan);outline-offset:0;border-color:var(--cyan)}
 .mon-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;align-items:start;margin-bottom:16px}
 .mon-grid > .card{margin:0;height:100%}
 .mon-full{margin-bottom:16px}
@@ -422,6 +428,7 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
         <span class="ver">v0.1</span>
       </div>
       <span class="spacer"></span>
+      <button class="btn sm ghost" id="auth-change-btn" type="button" hidden>🔑 Ubah password</button>
       <div class="conn" id="conn" title="Status server lokal"><span class="dot"></span><span class="conn-label">memeriksa…</span></div>
     </div>
   </div>
@@ -974,6 +981,49 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
 <div class="backdrop" id="backdrop" aria-hidden="true"></div>
 <div class="toasts" id="toasts"></div>
 
+<!-- ============ AUTH GATE: first-run (password belum diset) ============ -->
+<div class="auth-gate" id="auth-gate" hidden>
+  <form class="auth-gate-card" id="auth-gate-form">
+    <div style="font-size:22px;font-weight:700;letter-spacing:-.5px">Kykl<span style="color:var(--cyan)">ó</span>o <span style="font-size:12px;color:var(--muted);font-weight:500">Proxy</span></div>
+    <h2 style="font-size:17px;margin:12px 0 4px">Buat password dashboard</h2>
+    <p style="font-size:13px;color:var(--muted);margin:0 0 16px">Install pertama: password melindungi dashboard &amp; API manajemen (minimal 8 karakter). Token gateway <code>/v1</code> tidak berubah.</p>
+    <div class="field">
+      <label for="auth-setup-pw">Password</label>
+      <input type="password" id="auth-setup-pw" minlength="8" autocomplete="new-password" required>
+    </div>
+    <div class="field">
+      <label for="auth-setup-pw2">Ulangi password</label>
+      <input type="password" id="auth-setup-pw2" minlength="8" autocomplete="new-password" required>
+    </div>
+    <button class="btn primary" id="auth-setup-save" type="submit" style="width:100%;margin-top:4px">Simpan password</button>
+    <p class="hint" id="auth-setup-msg" role="status" style="min-height:16px;margin-top:8px"></p>
+  </form>
+</div>
+
+<!-- ============ MODAL: ubah password (header) ============ -->
+<div class="auth-gate" id="auth-modal" hidden>
+  <form class="auth-gate-card" id="auth-modal-form" style="max-width:360px">
+    <h2 style="font-size:16px;margin:0 0 12px">🔑 Ubah password dashboard</h2>
+    <div class="field">
+      <label for="auth-cur-pw">Password saat ini</label>
+      <input type="password" id="auth-cur-pw" autocomplete="current-password" required>
+    </div>
+    <div class="field">
+      <label for="auth-new-pw">Password baru (min. 8 karakter)</label>
+      <input type="password" id="auth-new-pw" minlength="8" autocomplete="new-password" required>
+    </div>
+    <div class="field">
+      <label for="auth-new-pw2">Ulangi password baru</label>
+      <input type="password" id="auth-new-pw2" minlength="8" autocomplete="new-password" required>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:14px">
+      <button class="btn primary" id="auth-modal-save" type="submit" style="flex:1">Simpan</button>
+      <button class="btn ghost" id="auth-modal-cancel" type="button" style="flex:1">Batal</button>
+    </div>
+    <p class="hint" id="auth-modal-msg" role="status" style="min-height:16px;margin-top:8px"></p>
+  </form>
+</div>
+
 <dialog id="confirm" class="confirm" aria-labelledby="confirm-title">
   <form method="dialog">
     <h3 id="confirm-title">Hapus?</h3>
@@ -1332,6 +1382,68 @@ $('pg-send').addEventListener('click', pgSend);
 $('pg-input').addEventListener('keydown', (e) => {
   if((e.metaKey || e.ctrlKey) && e.key === 'Enter'){ e.preventDefault(); pgSend(); }
 });
+
+/* ---------- auth: gate first-run + ubah password ---------- */
+// Password belum diset (install pertama) → gate "Buat password dashboard" muncul.
+// Sudah diset → tombol "Ubah password" di header; server yang menangani redirect /login.
+async function checkAuthGate(){
+  try{
+    const d = await apiFetch('/api/auth/status');
+    state.authConfigured = !!(d && d.configured);
+    const gate = $('auth-gate');
+    if(gate) gate.hidden = state.authConfigured;
+    const btn = $('auth-change-btn');
+    if(btn) btn.hidden = !state.authConfigured;
+  }catch(e){ /* server mati — indikator conn yang melaporkan */ }
+}
+
+async function authSetupSave(e){
+  if(e) e.preventDefault();
+  const pw = $('auth-setup-pw').value;
+  const pw2 = $('auth-setup-pw2').value;
+  const msg = $('auth-setup-msg');
+  if(pw.length < 8){ msg.textContent = 'Password minimal 8 karakter.'; return; }
+  if(pw !== pw2){ msg.textContent = 'Ulangi password tidak sama.'; return; }
+  msg.textContent = '';
+  try{
+    await apiFetch('/api/auth/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
+    $('auth-gate').hidden = true;
+    state.authConfigured = true;
+    const btn = $('auth-change-btn');
+    if(btn) btn.hidden = false;
+    $('auth-setup-pw').value = '';
+    $('auth-setup-pw2').value = '';
+    toast('Password dashboard tersimpan — sesi login berlaku 30 hari.', 'success');
+  }catch(err){ msg.textContent = err.message; }
+}
+
+async function authChangeSave(e){
+  if(e) e.preventDefault();
+  const cur = $('auth-cur-pw').value;
+  const nw = $('auth-new-pw').value;
+  const nw2 = $('auth-new-pw2').value;
+  const msg = $('auth-modal-msg');
+  if(nw.length < 8){ msg.textContent = 'Password baru minimal 8 karakter.'; return; }
+  if(nw !== nw2){ msg.textContent = 'Ulangi password baru tidak sama.'; return; }
+  msg.textContent = '';
+  try{
+    await apiFetch('/api/auth/password', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ currentPassword: cur, newPassword: nw }) });
+    $('auth-modal').hidden = true;
+    $('auth-cur-pw').value = '';
+    $('auth-new-pw').value = '';
+    $('auth-new-pw2').value = '';
+    toast('Password diubah — sesi lain dilogout.', 'success');
+  }catch(err){ msg.textContent = err.message; }
+}
+
+$('auth-gate-form').addEventListener('submit', authSetupSave);
+$('auth-modal-form').addEventListener('submit', authChangeSave);
+$('auth-change-btn').addEventListener('click', () => {
+  $('auth-modal-msg').textContent = '';
+  $('auth-modal').hidden = false;
+  $('auth-cur-pw').focus();
+});
+$('auth-modal-cancel').addEventListener('click', () => { $('auth-modal').hidden = true; });
 
 /* ---------- tabs ---------- */
 const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
@@ -3454,9 +3566,10 @@ document.addEventListener('visibilitychange', () => {
   const hash = (location.hash || '').replace('#', '');
   let saved = '';
   try{ saved = localStorage.getItem('kykloo-tab') || ''; }catch(e){}
-  const tab = ['pools', 'cli', 'monitor'].includes(hash) ? hash : (['pools', 'cli', 'monitor'].includes(saved) ? saved : 'pools');
+  const tabs = ['pools', 'cli', 'monitor', 'playground'];
+  const tab = tabs.includes(hash) ? hash : (tabs.includes(saved) ? saved : 'pools');
   activateTab(tab, { updateHash: false, load: false });
-  Promise.all([loadProviders(), loadPools(), loadCli(), refreshMonitorBadge(), loadQuickConnect()]);
+  Promise.all([loadProviders(), loadPools(), loadCli(), refreshMonitorBadge(), loadQuickConnect(), checkAuthGate()]);
   if(tab === 'monitor') loadMonitoring(false);
 })();
 </script>

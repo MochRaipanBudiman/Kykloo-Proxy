@@ -47,6 +47,8 @@ const store = createPoolStore(POOLS_PATH, { maxBackups: MAX_BACKUPS });
 const settings = createSettings(SETTINGS_PATH, { maxBackups: MAX_BACKUPS });
 const usage = createUsage({ filePath: USAGE_PATH });
 const gateway = createGateway({ store, settings, usage });
+const { createAuth } = require('./lib/auth');
+const auth = createAuth(settings);
 const app = express();
 
 // Middleware produksi: JSON body → security headers → request log → rate limit.
@@ -66,6 +68,172 @@ const gateLimiter = createRateLimiter({
 });
 app.use('/api', apiLimiter.middleware);
 app.use('/v1', gateLimiter.middleware);
+
+/* ---------------- auth dashboard (password + sesi HMAC) ---------------- */
+// Password MELINDUNGI dashboard + /api manajemen saja; token gateway /v1 tidak berubah.
+// Belum dikonfigurasi (install pertama) → semua lewat (UI menagih password via gate);
+// sudah dikonfigurasi → dashboard + /api butuh sesi login yang sah.
+const AUTH_FREE_PATHS = ['/health', '/metrics', '/login', '/api/auth/status', '/api/auth/setup', '/api/auth/login', '/api/auth/logout'];
+app.use((req, res, next) => {
+  const p = req.path;
+  if (p.startsWith('/v1') || AUTH_FREE_PATHS.includes(p)) return next();
+  if (!auth.isConfigured()) return next();
+  const session = auth.sessionFromReq(req);
+  if (session) { req.authSession = session; return next(); }
+  if (p.startsWith('/api/')) {
+    return res.status(401).json({ error: { message: 'belum login — kirim password via POST /api/auth/login', type: 'authentication_error', code: 'login_required' } });
+  }
+  return res.redirect(302, '/login?next=' + encodeURIComponent(p));
+});
+
+// Throttle login sederhana per-IP (anti brute-force): maks 10 percobaan / 15 menit.
+const loginAttempts = new Map();
+function loginThrottle(req) {
+  const ip = req.ip || 'unknown';
+  const now = Date.now();
+  const rec = loginAttempts.get(ip);
+  if (!rec || rec.resetAt <= now) {
+    loginAttempts.set(ip, { n: 1, resetAt: now + 15 * 60 * 1000 });
+    return null;
+  }
+  rec.n += 1;
+  return rec.n > 10 ? Math.ceil((rec.resetAt - now) / 1000) : null;
+}
+// Bersihkan entri kadaluarsa sesekali supaya Map tidak tumbuh tanpa batas.
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, rec] of loginAttempts) if (rec.resetAt <= now) loginAttempts.delete(ip);
+}, 60 * 1000).unref();
+
+// safeNext: hanya path internal (/...) — cegah open-redirect ke domain lain.
+function safeNext(next) {
+  const s = String(next === undefined || next === null ? '' : next);
+  return s.startsWith('/') && !s.startsWith('//') ? s : '/';
+}
+
+// Halaman login mandiri (HTML inline — tidak bergantung asset statis, jadi tetap
+// bisa diakses tanpa sesi). Form → POST /api/auth/login → redirect ke next.
+function loginPage(next) {
+  const n = safeNext(next);
+  return `<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Login — Kyklóo Proxy</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:#0b1020; color:#e6edf7;
+         font-family:ui-sans-serif,system-ui,'Segoe UI',Roboto,sans-serif; }
+  .card { width:min(380px, calc(100vw - 32px)); background:#111831; border:1px solid #232d4d; border-radius:16px; padding:28px; }
+  .brand { font-size:22px; font-weight:700; letter-spacing:-.5px; margin-bottom:4px; }
+  .brand em { font-style:normal; color:#22d3ee; }
+  .sub { color:#8b96b5; font-size:13px; margin:0 0 20px; }
+  label { display:block; font-size:13px; color:#aeb8d4; margin:12px 0 6px; }
+  input { width:100%; padding:10px 12px; border-radius:10px; border:1px solid #2a3557; background:#0b1020; color:#e6edf7; font-size:14px; }
+  input:focus { outline:2px solid #22d3ee; border-color:#22d3ee; }
+  button { width:100%; margin-top:18px; padding:11px; border:0; border-radius:10px; background:#22d3ee; color:#06283d;
+           font-weight:700; font-size:14px; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  .msg { min-height:18px; margin:10px 0 0; font-size:12.5px; color:#fda4af; }
+</style>
+</head>
+<body>
+  <form class="card" id="f" method="post" action="/api/auth/login">
+    <div class="brand">Kykl<em>ó</em>o <span style="font-size:12px;color:#8b96b5">Proxy</span></div>
+    <p class="sub">Masukkan password dashboard. Token gateway <code>/v1</code> tidak berubah.</p>
+    <label for="pw">Password</label>
+    <input id="pw" name="password" type="password" autocomplete="current-password" autofocus required>
+    <button id="btn" type="submit">Masuk</button>
+    <p class="msg" id="msg" role="status"></p>
+  </form>
+<script>
+  document.getElementById('f').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('btn');
+    const msg = document.getElementById('msg');
+    btn.disabled = true; msg.textContent = '';
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: document.getElementById('pw').value })
+      });
+      if (res.ok) { location.href = ${JSON.stringify(n)}; return; }
+      let m = 'password salah';
+      try { const d = await res.json(); if (d && d.error && d.error.message) m = d.error.message; } catch (_) {}
+      msg.textContent = m;
+    } catch (_) { msg.textContent = 'server tidak dapat dihubungi'; }
+    btn.disabled = false;
+  });
+</script>
+</body>
+</html>`;
+}
+
+app.get('/login', (req, res) => {
+  if (auth.isConfigured() && auth.sessionFromReq(req)) return res.redirect(302, safeNext(req.query.next));
+  res.type('html').send(loginPage(req.query.next));
+});
+
+app.get('/api/auth/status', (req, res) => {
+  res.json({
+    configured: auth.isConfigured(),
+    authenticated: !!auth.sessionFromReq(req),
+    sessionDays: auth.SESSION_DAYS,
+    minPasswordLength: auth.MIN_PASSWORD_LEN,
+    cookieName: auth.COOKIE_NAME
+  });
+});
+
+app.post('/api/auth/setup', (req, res) => {
+  const blocked = loginThrottle(req);
+  if (blocked) return res.status(429).json({ error: { message: 'terlalu banyak percobaan — coba lagi setelah ' + blocked + 's', type: 'rate_limit_error', code: 'login_throttled' } });
+  try {
+    const r = auth.setupPassword(req.body && req.body.password);
+    const token = auth.login(req.body && req.body.password);
+    res.setHeader('Set-Cookie', auth.sessionCookie(token));
+    res.json({ ok: true, configured: true, sessionDays: auth.SESSION_DAYS, ...r });
+  } catch (e) {
+    const status = e.code === 'ALREADY_SET' ? 409 : e.code === 'WEAK' ? 400 : 500;
+    res.status(status).json({ error: { message: e.message, type: 'invalid_request_error', code: String(e.code || 'auth_error').toLowerCase() } });
+  }
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const blocked = loginThrottle(req);
+  if (blocked) return res.status(429).json({ error: { message: 'terlalu banyak percobaan — coba lagi setelah ' + blocked + 's', type: 'rate_limit_error', code: 'login_throttled' } });
+  const token = auth.login(req.body && req.body.password);
+  if (!token) {
+    return res.status(401).json({ error: { message: 'password salah', type: 'authentication_error', code: 'invalid_password' } });
+  }
+  res.setHeader('Set-Cookie', auth.sessionCookie(token));
+  res.json({ ok: true, sessionDays: auth.SESSION_DAYS });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  // Cabut sesi saat ini (server-side) + cookie Max-Age=0 (client-side).
+  const cur = auth.sessionFromReq(req);
+  if (cur && cur.j) auth.revokeSession(cur.j);
+  res.setHeader('Set-Cookie', auth.sessionCookie('', 0));
+  res.json({ ok: true });
+});
+
+app.put('/api/auth/password', (req, res) => {
+  const b = req.body || {};
+  try {
+    const r = auth.changePassword(b.currentPassword, b.newPassword);
+    // sessionSecret baru → semua sesi lama gugur; beri klien ini sesi baru.
+    const token = auth.createSession('dashboard');
+    res.setHeader('Set-Cookie', auth.sessionCookie(token));
+    res.json({ ok: true, configured: true, ...r });
+  } catch (e) {
+    const status = e.code === 'BAD_CURRENT' ? 401 : e.code === 'WEAK' ? 400 : e.code === 'NOT_SET' ? 409 : 500;
+    res.status(status).json({ error: { message: e.message, type: 'invalid_request_error', code: String(e.code || 'auth_error').toLowerCase() } });
+  }
+});
+
 app.use(express.static(path.join(__dirname, 'public')));
 
 /* ---------------- health & metrics (production readiness) ---------------- */
