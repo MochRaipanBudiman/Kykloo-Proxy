@@ -398,7 +398,7 @@ await ev(`document.getElementById('tab-monitor').click(); return true`);
 await sleep(900);
 check('desktop: tab Monitoring tampil + hash #monitor', await ev(`return !document.getElementById('panel-monitor').hidden && document.getElementById('panel-cli').hidden && location.hash === '#monitor'`));
 check('desktop: badge monitor = jumlah request', (await ev(`return document.getElementById('badge-monitor').textContent`)) === String(usageTrafficCount), await ev(`return document.getElementById('badge-monitor').textContent + ' vs ' + ${usageTrafficCount}`));
-check('desktop: 6 KPI terisi (request/token/error/latensi/ttft/failover)', await ev(`const k = Array.from(document.querySelectorAll('#mon-kpi .kpi')); return k.length === 6 && k[0].querySelector('.kpi-value').textContent === '${usageTrafficCount}' && /%/.test(k[2].querySelector('.kpi-value').textContent) && k[2].querySelector('.kpi-value').textContent !== '0.0%' && k[5].textContent.includes('1 / 1');`));
+check('desktop: 7 KPI terisi (request/token/error/latensi/ttft/failover/biaya)', await ev(`const k = Array.from(document.querySelectorAll('#mon-kpi .kpi')); return k.length === 7 && k[0].querySelector('.kpi-value').textContent === '${usageTrafficCount}' && /%/.test(k[2].querySelector('.kpi-value').textContent) && k[2].querySelector('.kpi-value').textContent !== '0.0%' && k[5].textContent.includes('1 / 1') && /Estimasi biaya/.test(k[6].querySelector('.kpi-label').textContent);`));
 check('desktop: grafik token in/out punya batang', await ev(`const bars = document.querySelectorAll('#mon-chart .chart-bars .chart-col'); const segs = document.querySelectorAll('#mon-chart .chart-seg'); return bars.length >= 1 && segs.length >= 1 && document.getElementById('mon-chart-meta').textContent.includes('token')`));
 check('desktop: kesehatan pool & key terisi', await ev(`const el = document.getElementById('mon-pools'); return el.querySelectorAll('.mini-row').length >= 3 && el.textContent.includes('deepseek-chat') && /key aktif/.test(el.textContent)`));
 check('desktop: atribusi per CLI memuat kilo & opencode', await ev(`const el = document.getElementById('mon-byclient'); return el.textContent.includes('kilo') && el.textContent.includes('opencode') && el.textContent.includes('default') && el.querySelectorAll('.mini-row').length >= 3`));
@@ -420,7 +420,7 @@ await sleep(900);
 check('desktop: ganti range beruntun -> state akhir today, tidak macet loading', await ev(`return state.monRange === 'today' && state.stats && state.stats.range === 'today' && state.monLoading === false && document.querySelectorAll('#mon-recent .mono-tr').length === ${usageTrafficCount} && /auto 10s/.test(document.getElementById('mon-live-text').textContent)`));
 check('desktop: refresh manual tombol Muat ulang', await ev(`document.getElementById('mon-refresh').click(); return true`));
 await sleep(500);
-check('desktop: masih di Monitoring setelah refresh', await ev(`return !document.getElementById('panel-monitor').hidden && document.getElementById('mon-kpi').querySelectorAll('.kpi').length === 6`));
+check('desktop: masih di Monitoring setelah refresh', await ev(`return !document.getElementById('panel-monitor').hidden && document.getElementById('mon-kpi').querySelectorAll('.kpi').length === 7`));
 const shotMon = await send('Page.captureScreenshot', { format: 'png' });
 fs.writeFileSync('/tmp/opencode/iw/ui-desk-monitor.png', Buffer.from(shotMon.result.data, 'base64'));
 check('desktop: tidak ada overflow horizontal di 3 tab', await ev(`
@@ -506,7 +506,7 @@ const shotM2 = await send('Page.captureScreenshot', { format: 'png' });
 fs.writeFileSync('/tmp/opencode/iw/ui-mob-cli.png', Buffer.from(shotM2.result.data, 'base64'));
 await ev(`document.getElementById('tab-monitor').click(); return true`); await sleep(900);
 const mobileMon = await ev(`return { kpi: document.querySelectorAll('#mon-kpi .kpi').length, gridCols: getComputedStyle(document.getElementById('mon-kpi')).gridTemplateColumns.split(' ').length, chart: document.querySelectorAll('#mon-chart .chart-bars .chart-col').length, rows: document.querySelectorAll('#mon-recent .mono-tr').length, clients: document.getElementById('mon-byclient').textContent.includes('kilo') }`);
-check('mobile: tab Monitoring tampil (KPI 2 kolom, chart, tabel, atribusi)', mobileMon.kpi === 6 && mobileMon.gridCols === 2 && mobileMon.chart >= 1 && mobileMon.rows === usageTrafficCount && mobileMon.clients, JSON.stringify(mobileMon));
+check('mobile: tab Monitoring tampil (KPI 2 kolom, chart, tabel, atribusi)', mobileMon.kpi === 7 && mobileMon.gridCols === 2 && mobileMon.chart >= 1 && mobileMon.rows === usageTrafficCount && mobileMon.clients, JSON.stringify(mobileMon));
 const shotM4 = await send('Page.captureScreenshot', { format: 'png' });
 fs.writeFileSync('/tmp/opencode/iw/ui-mob-monitor.png', Buffer.from(shotM4.result.data, 'base64'));
 await ev(`document.querySelector('[data-open]')?.click(); return true`);
@@ -559,6 +559,28 @@ check('T-UI: edit pool — textarea models dikosongkan → simpan = 1 model defa
   const d = await (await fetch('/api/pools')).json();
   const p = d.pools['multi-ui'];
   return p && p.models.length === 1 && p.models[0].id === 'gpt-4o' ? 'ok' : JSON.stringify(p && p.models);`) === 'ok');
+
+/* ===== T-COST: KPI biaya + editor harga + budget pool ===== */
+await ev(`document.getElementById('tab-monitor').click(); return true`); await sleep(900);
+check('T-COST: KPI "Estimasi biaya" tampil sebagai KPI ke-7', await ev(`return [...document.querySelectorAll('#mon-kpi .kpi-label')].map(e => e.textContent).includes('Estimasi biaya')`));
+check('T-COST: editor "Harga per 1M Token" tampil dengan baris input', await ev(`return document.querySelectorAll('#pricing-rows .pricing-row').length >= 1 && !!document.getElementById('pricing-save') && !!document.getElementById('pricing-add')`));
+check('T-COST: form pool baru punya field budget (limit + periode)', await ev(`return !!document.getElementById('pool-budget-limit') && !!document.getElementById('pool-budget-period')`));
+check('T-COST: simpan harga via editor → PUT /api/settings/pricing tersimpan', await ev(`${WAIT}
+  const row = document.querySelector('#pricing-rows .pricing-row');
+  row.querySelector('.pricing-model').value = 'gpt-4o';
+  row.querySelector('.pricing-prompt').value = '2.5';
+  row.querySelector('.pricing-completion').value = '10';
+  document.getElementById('pricing-save').click();
+  await new Promise(r => setTimeout(r, 800));
+  const d = await (await fetch('/api/settings/pricing')).json();
+  return d.pricing && d.pricing['gpt-4o'] && d.pricing['gpt-4o'].prompt === 2.5 && d.pricing['gpt-4o'].completion === 10 ? 'ok' : JSON.stringify(d.pricing);`) === 'ok');
+check('T-COST: pool dengan budget → chip budget di kartu pool', await ev(`${WAIT}
+  await fetch('/api/pools/multi-ui', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ budget: { limit: 25, period: 'monthly' } }) });
+  const btn = document.querySelector('[data-refresh="pools"]');
+  if(btn) btn.click();
+  await new Promise(r => setTimeout(r, 900));
+  const card = document.querySelector('#pools .card[data-pool="multi-ui"]');
+  return card && /budget/.test(card.innerHTML) && /\\$25/.test(card.innerHTML) ? 'ok' : 'no-chip';`) === 'ok');
 
 check('tidak ada error console / exception JS (desktop + mobile)', errors.length === 0, errors.join(' | '));
 console.log('desktop phase runtime errors:', deskErrors.length ? deskErrors : 'none');

@@ -600,6 +600,17 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
             <p class="hint" style="margin-top:6px">Tiap baris: ID model + Base URL opsional. Semua model memakai API key pool yang sama. Di CLI, model tambahan terlihat sebagai <code>&lt;pool&gt;:&lt;model&gt;</code>.</p>
           </div>
           <div class="field">
+            <label for="pool-budget-limit">Budget <span class="hint">opsional · batas belanja per periode (USD)</span></label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <input id="pool-budget-limit" name="pool-budget-limit" type="number" min="0" step="0.01" placeholder="kosong = tanpa budget" style="max-width:180px" autocomplete="off">
+              <select id="pool-budget-period" name="pool-budget-period" aria-label="Periode budget">
+                <option value="monthly">per bulan</option>
+                <option value="daily">per hari</option>
+              </select>
+            </div>
+            <p class="error" id="err-pool-budget" role="alert" hidden></p>
+          </div>
+          <div class="field">
             <label for="pool-keys">API keys <span class="hint" id="pool-keys-hint">satu per baris</span></label>
             <textarea id="pool-keys" name="pool-keys" rows="5" placeholder="sk-...&#10;sk-..." autocomplete="off"></textarea>
             <p class="error" id="err-pool-keys" role="alert" hidden></p>
@@ -796,6 +807,18 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
       </div>
       <div class="chart-scroll" id="mon-chart"></div>
       <div class="chart-legend"><span><i class="in"></i>Prompt (in)</span><span><i class="out"></i>Completion (out)</span><span>tinggi batang = total token per bucket</span></div>
+    </div>
+
+    <div class="card mon-full">
+      <div class="mon-card-head">
+        <h3>Harga per 1M Token (USD)</h3>
+        <span class="meta" id="pricing-meta">bahan estimasi biaya &amp; budget pool</span>
+      </div>
+      <div id="pricing-rows"></div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button type="button" class="btn sm ghost" id="pricing-add">+ Tambah model</button>
+        <button type="button" class="btn sm" id="pricing-save">Simpan harga</button>
+      </div>
     </div>
 
     <div class="card mon-full">
@@ -1534,6 +1557,14 @@ function modelsChips(p){
   if(list.length < 2) return '';
   return `<div class="model-chips" aria-label="Model dalam pool ${esc(p.name)}">${list.map(m => `<span class="chip" title="upstream: ${esc(m.model || m.id)}">${esc(m.id)}</span>`).join('')}</div>`;
 }
+// Chip budget kartu pool — tampil saat pool punya budget (limit USD per periode).
+function budgetChip(p){
+  const b = p && p.budget;
+  if(!b || !Number(b.limit)) return '';
+  const per = b.period === 'daily' ? '/hari' : '/bln';
+  const cur = String(b.currency || 'USD');
+  return `<span class="chip accent" title="Budget pool ${esc(cur)} per ${esc(b.period)}">budget ${cur === 'USD' ? '$' : esc(cur + ' ')}${Number(b.limit)}${per}</span>`;
+}
 function poolCard(p, i){
   const art = document.createElement('article');
   art.className = 'card in';
@@ -1590,7 +1621,7 @@ function poolCard(p, i){
       <div class="fact"><dt>Base URL</dt><dd class="ellipsis" title="${esc(p.baseURL)}">${esc(p.baseURL || (p.type === 'mix' ? 'per member' : '—'))}</dd></div>
       <div class="fact"><dt>Upstream</dt><dd class="ellipsis" title="${esc(p.model || p.name)}">${esc(p.model || p.name || '—')}</dd></div>
     </div>
-    ${modelsChips(p)}
+    ${modelsChips(p)}${budgetChip(p) ? `<div class="model-chips">${budgetChip(p)}</div>` : ''}
     ${flowHtml}
     <div class="keys">${keyRows}</div>
     <form class="add-key-form" novalidate hidden autocomplete="off">
@@ -1662,6 +1693,17 @@ function poolCard(p, i){
         <textarea id="pool-edit-models-${i}" data-f="edit-models" rows="4" spellcheck="false" placeholder="mis. gpt-4o&#10;claude-3-5-sonnet | https://api.anthropic.com/v1"></textarea>
         <p class="error" id="err-pool-edit-models-${i}" role="alert" hidden></p>
         <p class="hint" style="margin-top:6px">Baris pertama = model default (juga dibaca dari nama pool). Semua model berbagi API key pool; model tambahan terlihat di CLI sebagai <code>&lt;pool&gt;:&lt;model&gt;</code>.</p>
+      </div>
+      <div class="field">
+        <label for="pool-edit-budget-limit-${i}">Budget <span class="hint">opsional · USD per periode · kosong = tanpa budget</span></label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input id="pool-edit-budget-limit-${i}" data-f="edit-budget-limit" type="number" min="0" step="0.01" value="${(p.budget && Number.isFinite(Number(p.budget.limit))) ? Number(p.budget.limit) : ''}" placeholder="kosong = tanpa budget" autocomplete="off">
+          <select id="pool-edit-budget-period-${i}" data-f="edit-budget-period" aria-label="Periode budget">
+            <option value="monthly"${(p.budget && p.budget.period) === 'daily' ? '' : ' selected'}>per bulan</option>
+            <option value="daily"${(p.budget && p.budget.period) === 'daily' ? ' selected' : ''}>per hari</option>
+          </select>
+        </div>
+        <p class="error" id="err-pool-edit-budget-${i}" role="alert" hidden></p>
       </div>
       <div class="field">
         <label for="pool-keys-${i}">API keys <span class="hint">satu per baris · status key lama dipertahankan</span></label>
@@ -1892,18 +1934,27 @@ async function savePoolEdit(p, i){
   });
   const okUrl = validUrl(url), okKeys = keys.length > 0;
   const okModels = models.length === 0 || (models.every(m => m.id) && new Set(models.map(m => m.id)).size === models.length);
+  // Budget (opsional): kosong = tanpa budget (null → hapus budget yang ada).
+  const budgetLimitRaw = $('pool-edit-budget-limit-' + i).value.trim();
+  let budget = null, okBudget = true;
+  if(budgetLimitRaw){
+    const n = Number(budgetLimitRaw);
+    if(!Number.isFinite(n) || n <= 0) okBudget = false;
+    else budget = { limit: n, period: $('pool-edit-budget-period-' + i).value === 'daily' ? 'daily' : 'monthly' };
+  }
   setError('pool-edit-url-' + i, 'err-pool-edit-url-' + i, !url ? 'Base URL wajib diisi.' : (okUrl ? '' : 'Base URL harus diawali http:// atau https://'));
   setError('pool-keys-' + i, 'err-pool-keys-' + i, okKeys ? '' : 'Minimal satu API key (satu per baris).');
   setError('pool-edit-models-' + i, 'err-pool-edit-models-' + i, okModels ? '' : 'Setiap baris model butuh ID, dan id tidak boleh duplikat dalam satu pool.');
-  if(!okUrl || !okKeys || !okModels){
-    focusFirstInvalid([!okUrl && 'pool-edit-url-' + i, !okKeys && 'pool-keys-' + i, !okModels && 'pool-edit-models-' + i].filter(Boolean));
+  setError('pool-edit-budget-limit-' + i, 'err-pool-edit-budget-' + i, okBudget ? '' : 'Limit budget harus angka > 0 (kosongkan bila tanpa budget).');
+  if(!okUrl || !okKeys || !okModels || !okBudget){
+    focusFirstInvalid([!okUrl && 'pool-edit-url-' + i, !okKeys && 'pool-keys-' + i, !okModels && 'pool-edit-models-' + i, !okBudget && 'pool-edit-budget-limit-' + i].filter(Boolean));
     return;
   }
   try{
     await apiFetch('/api/pools/' + encodeURIComponent(p.name), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       // Baris model kosong → satu model default eksplisit (bukan diam-diam pertahankan model lama).
-      body: JSON.stringify({ baseURL: url, model, models: models.length ? models : [{ id: model, model, baseURL: '' }], source, type, keys, split: split || undefined })
+      body: JSON.stringify({ baseURL: url, model, models: models.length ? models : [{ id: model, model, baseURL: '' }], source, type, keys, split: split || undefined, budget })
     });
     toast('Model pool "' + p.name + '" disimpan.', 'ok');
     await loadPools();
@@ -1964,19 +2015,28 @@ async function addPool(e){
     return '';
   })();
   const models = [{ id: defaultModelId, model: defaultModelId, baseURL: '' }].concat(extras);
+  // Budget (opsional): limit angka > 0; period daily/monthly. Kosong = tanpa budget.
+  const budgetLimitRaw = $('pool-budget-limit').value.trim();
+  let budget = null, okBudget = true;
+  if(budgetLimitRaw){
+    const n = Number(budgetLimitRaw);
+    if(!Number.isFinite(n) || n <= 0) okBudget = false;
+    else budget = { limit: n, period: $('pool-budget-period').value === 'daily' ? 'daily' : 'monthly' };
+  }
   const okName = !!name, okUrl = validUrl(url), okKeys = keys.length > 0, okModels = okExtras && !dupModel;
   setError('pool-name', 'err-pool-name', okName ? '' : 'Nama model wajib diisi.');
   setError('pool-url', 'err-pool-url', !url ? 'Base URL wajib diisi.' : (okUrl ? '' : 'Base URL harus diawali http:// atau https://'));
   setError('pool-keys', 'err-pool-keys', okKeys ? '' : 'Tambahkan minimal satu API key (satu per baris).');
   setError('pool-models-rows', 'err-pool-models', !okExtras ? 'ID model tambahan wajib diisi pada setiap baris.' : (dupModel ? 'Model id duplikat: ' + dupModel : ''));
-  if(!okName || !okUrl || !okKeys || !okModels){
-    focusFirstInvalid([!okName && 'pool-name', !okUrl && 'pool-url', !okKeys && 'pool-keys', !okModels && 'pool-models-rows'].filter(Boolean));
+  setError('pool-budget-limit', 'err-pool-budget', okBudget ? '' : 'Limit budget harus angka > 0 (kosongkan bila tanpa budget).');
+  if(!okName || !okUrl || !okKeys || !okModels || !okBudget){
+    focusFirstInvalid([!okName && 'pool-name', !okUrl && 'pool-url', !okKeys && 'pool-keys', !okModels && 'pool-models-rows', !okBudget && 'pool-budget-limit'].filter(Boolean));
     return;
   }
   try{
     await apiFetch('/api/pools', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, baseURL: url, model: defaultModelId, models, source, type, keys, split: split || undefined })
+      body: JSON.stringify({ name, baseURL: url, model: defaultModelId, models, source, type, keys, split: split || undefined, budget })
     });
     toast('Model pool "' + name + '" ditambahkan (' + keys.length + ' kunci' + (models.length > 1 ? ', ' + models.length + ' model' : '') + ').', 'ok');
     $('pool-form').reset();
@@ -1984,7 +2044,7 @@ async function addPool(e){
     $('pool-split-cfg').hidden = true;
     $('pool-model-pick').hidden = true;
     $('pool-model-pick').innerHTML = '';
-    clearErrors([['pool-name', 'err-pool-name'], ['pool-url', 'err-pool-url'], ['pool-model', 'err-pool-model'], ['pool-keys', 'err-pool-keys'], ['pool-models-rows', 'err-pool-models']]);
+    clearErrors([['pool-name', 'err-pool-name'], ['pool-url', 'err-pool-url'], ['pool-model', 'err-pool-model'], ['pool-keys', 'err-pool-keys'], ['pool-models-rows', 'err-pool-models'], ['pool-budget-limit', 'err-pool-budget']]);
     closeDrawer(false);
     await loadPools('pool-h-0');
   }catch(err){
@@ -2417,16 +2477,19 @@ async function loadMonitoring(silent){
   const clientsAge = state.clients ? (Date.now() - (Number(state.clients.scannedAt) || 0)) : Infinity;
   const needClients = clientsAge > 30000;
   try{
-    const [stats, clients, pools] = await Promise.all([
+    const [stats, clients, pools, pricing] = await Promise.all([
       apiFetch('/api/stats?range=' + encodeURIComponent(range)),
       needClients ? apiFetch('/api/clients') : Promise.resolve(null),
-      apiFetch('/api/pools')
+      apiFetch('/api/pools'),
+      apiFetch('/api/settings/pricing').catch(() => null) // pricing opsional — gagal tak memblokir monitoring
     ]);
     if(seq !== state.monSeq) return;
     state.stats = stats;
     if(clients) state.clients = clients;
+    if(pricing && pricing.pricing) state.pricing = pricing.pricing;
     state.monPools = (pools && pools.pools) || {};
     state.pools = Object.values(state.monPools); // Update state.pools for key health/mapping
+    renderPricingEditor();
     renderMonitorDetection();
     renderMonitoring();
     renderKeyHealth();
@@ -2442,6 +2505,68 @@ async function loadMonitoring(silent){
   }finally{
     if(seq === state.monSeq) state.monLoading = false;
   }
+}
+/* ---------- Harga per 1M token (USD) — editor pricing & estimasi biaya ---------- */
+let pricingRenderedJson = '';
+function pricingRowHtml(model, prompt, completion){
+  return `<div class="pricing-row" style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+    <input type="text" class="pricing-model" value="${esc(model || '')}" placeholder="nama model upstream (mis. gpt-4o)" aria-label="Nama model" style="flex:2;min-width:160px">
+    <input type="number" class="pricing-prompt" min="0" step="0.01" value="${prompt === undefined || prompt === null ? '' : prompt}" placeholder="prompt $/1M" aria-label="Harga prompt" style="flex:1;min-width:110px">
+    <input type="number" class="pricing-completion" min="0" step="0.01" value="${completion === undefined || completion === null ? '' : completion}" placeholder="completion $/1M" aria-label="Harga completion" style="flex:1;min-width:110px">
+    <button type="button" class="btn sm ghost pricing-del" aria-label="Hapus baris harga">×</button>
+  </div>`;
+}
+function bindPricingRows(){
+  const rows = $('pricing-rows');
+  if(!rows) return;
+  rows.querySelectorAll('.pricing-del').forEach(b => b.addEventListener('click', (e) => {
+    const row = e.currentTarget.closest('.pricing-row');
+    if(row) row.remove();
+    if(!rows.querySelector('.pricing-row')){
+      rows.innerHTML = pricingRowHtml('', undefined, undefined);
+      bindPricingRows();
+    }
+  }));
+}
+// Render hanya saat peta harga berubah — edit user yang belum disimpan tidak ditimpa polling 10s.
+function renderPricingEditor(){
+  const rows = $('pricing-rows');
+  if(!rows) return;
+  const json = JSON.stringify(state.pricing || {});
+  if(json === pricingRenderedJson) return;
+  pricingRenderedJson = json;
+  const entries = Object.entries(state.pricing || {});
+  const list = entries.length ? entries : [['', undefined, undefined]];
+  rows.innerHTML = list.map(([m, v]) => pricingRowHtml(m, v && v.prompt, v && v.completion)).join('');
+  bindPricingRows();
+}
+async function savePricing(){
+  const pricing = {};
+  let invalid = false;
+  document.querySelectorAll('#pricing-rows .pricing-row').forEach(row => {
+    const model = row.querySelector('.pricing-model').value.trim();
+    const promptRaw = row.querySelector('.pricing-prompt').value.trim();
+    const completionRaw = row.querySelector('.pricing-completion').value.trim();
+    if(!model && !promptRaw && !completionRaw) return; // baris benar-benar kosong → lewati
+    const prompt = Number(promptRaw === '' ? 0 : promptRaw);
+    const completion = Number(completionRaw === '' ? 0 : completionRaw);
+    if(!model || !Number.isFinite(prompt) || prompt < 0 || !Number.isFinite(completion) || completion < 0){ invalid = true; return; }
+    pricing[model] = { prompt, completion };
+  });
+  if(invalid){ toast('Setiap baris harga butuh nama model dan angka >= 0.', 'error'); return; }
+  try{
+    const d = await apiFetch('/api/settings/pricing', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pricing }) });
+    state.pricing = (d && d.pricing) || pricing;
+    pricingRenderedJson = ''; // paksa render ulang setelah simpan
+    renderPricingEditor();
+    toast('Harga model disimpan (' + Object.keys(state.pricing).length + ' model).', 'ok');
+  }catch(err){
+    toast('Gagal menyimpan harga: ' + err.message, 'error');
+  }
+}
+function fmtMoney(v){
+  const n = Number(v) || 0;
+  return '$' + (n >= 100 ? n.toFixed(2) : n.toFixed(4));
 }
 function kpiHtml(label, value, sub, cls){
   return `<div class="kpi ${cls || ''}"><div class="kpi-label">${esc(label)}</div><div class="kpi-value">${esc(value)}</div><div class="kpi-sub">${sub || ''}</div></div>`;
@@ -2460,7 +2585,8 @@ function renderMonitoring(){
     kpiHtml('Error rate', (Number(t.error_rate) || 0).toFixed(1) + '%', `${fmtInt(t.errors)} dari ${fmtInt(t.requests)} request`, errCls),
     kpiHtml('Rata-rata latensi', fmtMs(t.avg_latency_ms), `${fmtInt(t.clients)} CLI · ${fmtInt(t.pools)} pool`),
     kpiHtml('Rata-rata TTFT', t.avg_ttft_ms ? fmtMs(t.avg_ttft_ms) : '—', 'token pertama (stream) / full (non-stream)'),
-    kpiHtml('Failover / cooldown', fmtInt(t.failovers) + ' / ' + fmtInt(t.cooling), `${fmtInt(t.failovers)} failover · ${fmtInt(t.cooling)} cooldown`, t.cooling > 0 ? 'warn' : '')
+    kpiHtml('Failover / cooldown', fmtInt(t.failovers) + ' / ' + fmtInt(t.cooling), `${fmtInt(t.failovers)} failover · ${fmtInt(t.cooling)} cooldown`, t.cooling > 0 ? 'warn' : ''),
+    kpiHtml('Estimasi biaya', fmtMoney(t.estimated_cost), `${fmtInt(t.priced_requests)} request berhrga · ${fmtInt(t.unpriced_requests)} tanpa harga · atur di kartu "Harga per 1M Token"`, (t.requests > 0 && t.priced_requests === 0) ? 'warn' : '')
   ].join('');
 
   // ----- chart -----
@@ -2507,13 +2633,17 @@ function renderMonitoring(){
       ? `<span class="chip ${active === keys.length ? 'ok' : 'warn'}">${active}/${keys.length} key aktif</span>`
       : '';
     const errChip = p.errors > 0 ? `<span class="chip err">${fmtInt(p.errors)} err</span>` : '';
+    // Biaya estimasi per pool (dari pricing settings) + chip budget bila pool punya budget.
+    const costChip = Number(p.estimated_cost) > 0 ? `<span class="chip" title="Estimasi biaya pada rentang ini">${fmtMoney(p.estimated_cost)}</span>` : '';
+    const mpBudget = mp && mp.budget && Number(mp.budget.limit) > 0 ? mp.budget : null;
+    const budgetMonChip = mpBudget ? `<span class="chip accent" title="Budget ${esc(String(mpBudget.currency || 'USD'))} per ${esc(mpBudget.period)}">budget ${fmtMoney(mpBudget.limit)}</span>` : '';
     poolRows.push(`<div class="mini-row">
       <div class="mini-main">
         <div class="mini-title">${esc(p.pool)} ${errChip}</div>
         <div class="mini-sub">${fmtInt(p.requests)} req · ${fmtNum(p.total_tokens)} token (in ${fmtNum(p.prompt_tokens)} / out ${fmtNum(p.completion_tokens)}) · ${fmtMs(p.avg_latency_ms)}</div>
         <div class="mini-sub">failover ${fmtInt(p.failovers)} · cooling ${fmtInt(p.cooling)} · estimasi ${fmtInt(p.estimated_requests)}</div>
       </div>
-      <div class="mini-side">${keyChip}</div>
+      <div class="mini-side">${keyChip} ${costChip} ${budgetMonChip}</div>
     </div>`);
   });
   Object.keys(monPools).forEach(name => {
@@ -2656,6 +2786,11 @@ $('mon-range').addEventListener('change', (e) => {
   loadMonitoring(false);
 });
 $('mon-refresh').addEventListener('click', () => { loadMonitoring(false); });
+$('pricing-add').addEventListener('click', () => {
+  $('pricing-rows').insertAdjacentHTML('beforeend', pricingRowHtml('', undefined, undefined));
+  bindPricingRows();
+});
+$('pricing-save').addEventListener('click', savePricing);
 $('sources-refresh').addEventListener('click', () => { loadSources(); });
 
 /* ---------- monitoring auto-refresh (10s saat tab aktif) ---------- */

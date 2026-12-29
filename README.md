@@ -83,6 +83,7 @@ Satu pool = **satu atau lebih model** yang terlihat oleh CLI, berbagi satu set A
 | `model` | ID model upstream default (cermin `models[0].model`; default = `name` kalau kosong) |
 | `models[]` | Daftar model dalam pool: `{ id, model, baseURL? }` — `id` = segmen setelah `<pool>:`; `model` = ID model upstream; `baseURL` = override per model (opsional). Semua model berbagi `keys[]` pool |
 | `keys[]` | Daftar API key + status (`used`, `cooldownUntil`, `lastError`, `lastUsedAt`, `lastTestedAt`, `addedAt`) |
+| `budget` | Opsional — batas belanja pool: `{ limit, period, currency }`. `limit` = angka di atas `currency` (default USD) per `period` (`daily`/`monthly`, default `monthly`). Belanja lewat limit → gateway balas `429` kode `budget_exceeded` |
 
 Contoh: pool bernama `qwen-super` dengan `model: qwen/qwen4-35b-a3b-uncensored` dan 3 API key Inferway. CLI meminta model `qwen-super`; gateway merutekan body dengan `model: qwen/qwen4-35b-a3b-uncensored` dan memutar 3 key tersebut.
 
@@ -99,6 +100,12 @@ Pool tanpa `models[]` (format lama v0.1) tetap didukung: daftar model diturunkan
 - **4xx lain** (400/404/422) diteruskan apa adanya dari upstream.
 - **Streaming SSE** (`"stream": true`) dipipe real-time, chunk pertama langsung diteruskan.
 - Update status key ditulis atomic ke `pools.json` dan aman untuk request paralel.
+
+### Biaya & Budget (opsional)
+
+- **Harga model** —USD per 1 juta token, diatur lewat kartu **"Harga per 1M Token"** di tab Monitoring atau `PUT /api/settings/pricing`: `{ "gpt-4o": { "prompt": 2.5, "completion": 10 } }` (angka polos diterima = harga sama untuk prompt & completion). Tersimpan di `settings.json`.
+- **Estimasi biaya** — `/api/stats` menghitung `estimated_cost` (total, `byPool`, `byClient`, `byModel`, per bucket grafik) dari token `usage.jsonl` × harga. Dashboard menampilkan KPI **Estimasi biaya** + chip biaya per pool. Model tanpa harga menyumbang $0 dan dihitung sebagai "tanpa harga" (`unpriced_requests`).
+- **Budget pool** — field `budget` pada pool membatasi belanja per periode. Gateway menghitung belanja sejak awal periode (daily = 00:00 lokal, monthly = tanggal 1 00:00 lokal) dari `usage.jsonl`; bila `belanja >= limit` request ditolak `429` kode `budget_exceeded` (event tetap tercatat di usage). Penegakan butuh model yang sudah dihargai — tanpa harga, biaya $0 sehingga budget tidak pernah tersentuh.
 
 ### Sumber Model & Mix/Collab
 
@@ -219,7 +226,8 @@ Setiap request `/v1/chat/completions` yang terautentikasi menulis satu baris JSO
 
 Tab **Monitoring** di dashboard menampilkan:
 
-- **KPI**: total request, token in/out, error rate, rata-rata latensi, rata-rata TTFT, total failover & cooldown.
+- **KPI**: total request, token in/out, error rate, rata-rata latensi, rata-rata TTFT, total failover & cooldown, **estimasi biaya** (harga model × token).
+- **Harga per 1M Token (USD)** — editor harga model langsung di dashboard (nama model + harga prompt/completion per 1M token); bahan estimasi biaya & budget pool.
 - **Connection Pool → Model** — diagram connection per pool (pilih via chip): logo provider + node model, garis connection **menyala** saat model sedang dipakai aktif (request ≤ 15 menit terakhir, dari `usage.jsonl`). Murni ilustrasi dari data yang sudah ada — **tanpa panggilan API ke upstream/key model**.
 - **Grafik token in/out** per bucket waktu (jam untuk `today`/`24h`, hari untuk `7d`/`30d`/`all`) dan **tabel 30 aktivitas terbaru** — selalu tampil.
 - Grup can-fold (collapsed default): **Kesehatan pool & key + latensi**, **atribusi per CLI + event failover/cooldown**, **CLI terdeteksi + router lokal**.
@@ -250,10 +258,10 @@ Hanya **OpenCode** dan **Kilo CLI** yang punya tombol **Hubungkan** (auto-write 
 | `PUT` | `/api/providers/:id` | Ubah provider; `apiKey` kosong/tidak dikirim = pertahankan key lama |
 | `DELETE` | `/api/providers/:id` | Hapus provider |
 | `GET` | `/api/pools` | Semua pool + status key |
-| `POST` | `/api/pools` | Tambah pool (`name`, `baseURL`, `model?`, `models[]?`, `keys[]`, `type?` `single`\|`mix`\|`split`, `source?`, `split?` untuk tipe split) |
+| `POST` | `/api/pools` | Tambah pool (`name`, `baseURL`, `model?`, `models[]?`, `keys[]`, `type?` `single`\|`mix`\|`split`, `source?`, `split?` untuk tipe split, `budget?` `{ limit, period, currency }`) |
 | `GET` | `/api/sources` | Daftar agent CLI sumber model (`{ id, label, kind, defaultBaseURL, defaultModels[] }`) |
 | `POST` | `/api/sources/:id/provision` | Buat pool otomatis dari `defaultModels` sumber (`{ models?, baseURL?, apiKey? }`); nama pool `<id>:<model>` |
-| `PUT` | `/api/pools/:name` | Ubah `baseURL` / `model` / `models[]` / `keys` (status key lama dipertahankan) |
+| `PUT` | `/api/pools/:name` | Ubah `baseURL` / `model` / `models[]` / `keys` (status key lama dipertahankan) / `budget` (`null` = hapus budget) |
 | `DELETE` | `/api/pools/:name` | Hapus pool |
 | `POST` | `/api/pools/:name/models` | Tambah model ke pool yang sudah jalan (`{ model, id?, baseURL? }` atau array `models[]`) — keys & status key tidak tersentuh; id duplikat → `409` |
 | `DELETE` | `/api/pools/:name/models/:id` | Hapus satu model dari pool (model terakhir tidak bisa dihapus → `400`) |
@@ -268,6 +276,8 @@ Hanya **OpenCode** dan **Kilo CLI** yang punya tombol **Hubungkan** (auto-write 
 | `GET` | `/api/model-sources` | Daftar terpadu form pool: providers (opencode config) + registry CLI dengan flag `installed` |
 | `POST` | `/api/model-sources/models` | Daftar model per sumber (`{ kind: 'provider'\|'cli', id }`); provider: `/models` live (fallback model config), CLI: `defaultModels` registry |
 | `GET` | `/api/cli-info` | Endpoint, token default, peta `tokens`, daftar pool, status target CLI (termasuk token per target & flag `stale`) |
+| `GET` | `/api/settings/pricing` | Peta harga model (USD per 1M token) — `{ ok, pricing }` |
+| `PUT` | `/api/settings/pricing` | Set harga model — `{ pricing: { "nama model": { prompt, completion } } }` atau angka polos; tersimpan di `settings.json`, dipakai estimasi biaya & penegakan budget |
 | `POST` | `/api/connect/:target` | Tulis provider `kykloo-router` ke config `kilo` / `opencode` memakai token target |
 | `DELETE` | `/api/connect/:target` | Hapus provider `kykloo-router` saja dari config target |
 | `POST` | `/api/settings/token` | Putar token akses `/v1` — body `{ "client": "kilo" }` (opsional; default `default`). Client harus `default`, `kilo`, `opencode`, atau client yang sudah punya token; selain itu `400`. Response `{ ok, client, token, tokens }` |
