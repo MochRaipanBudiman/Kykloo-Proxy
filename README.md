@@ -53,16 +53,21 @@ Saat pertama jalan, `settings.json` dibuat otomatis berisi peta token `tokens`:
 
 ## Konsep Model Pool
 
-Satu pool = satu model yang terlihat oleh CLI.
+Satu pool = **satu atau lebih model** yang terlihat oleh CLI, berbagi satu set API key.
 
 | Field | Arti |
 |---|---|
-| `name` | ID model yang dikirim CLI ke gateway (mis. `deepseek-chat`) |
+| `name` | Nama pool — juga ID model default yang dikirim CLI ke gateway (mis. `deepseek-chat`) |
 | `baseURL` | URL OpenAI-compatible provider, tanpa `/chat/completions` (mis. `https://api.deepseek.com/v1`) |
-| `model` | ID model upstream yang dikirim ke provider (default = `name` kalau kosong) |
+| `model` | ID model upstream default (cermin `models[0].model`; default = `name` kalau kosong) |
+| `models[]` | Daftar model dalam pool: `{ id, model, baseURL? }` — `id` = segmen setelah `<pool>:`; `model` = ID model upstream; `baseURL` = override per model (opsional). Semua model berbagi `keys[]` pool |
 | `keys[]` | Daftar API key + status (`used`, `cooldownUntil`, `lastError`, `lastUsedAt`, `lastTestedAt`, `addedAt`) |
 
 Contoh: pool bernama `qwen-super` dengan `model: qwen/qwen4-35b-a3b-uncensored` dan 3 API key Inferway. CLI meminta model `qwen-super`; gateway merutekan body dengan `model: qwen/qwen4-35b-a3b-uncensored` dan memutar 3 key tersebut.
+
+Pool multi-model: `poolA` dengan `models: ['gpt-4o', { id: 'claude', model: 'claude-sonnet' }, 'gemini-pro']` dan 2 API key. CLI melihat `poolA` (model default `gpt-4o`), `poolA:claude`, dan `poolA:gemini-pro` di `/v1/models`; request dengan ID mana pun merutekan ke model itu memakai key pool secara round-robin. Model bisa **ditambah setelah pool dibuat** (`POST /api/pools/:name/models` atau tombol **+ Tambah model** di form/edit pool) tanpa mengganggu request yang sedang jalan.
+
+Pool tanpa `models[]` (format lama v0.1) tetap didukung: daftar model diturunkan otomatis dari field `model`/nama pool.
 
 ### Aturan Rotasi & Failover
 
@@ -134,6 +139,8 @@ Setiap agent CLI (OpenCode, Kilo, FreeBuff, Gemini CLI, Claude Code, Codex, Qwen
 
 Autentikasi: `Authorization: Bearer <token>` atau `x-api-key: <token>` (token default & per-CLI ada di `settings.json` / tab **Pakai di CLI**).
 
+`body.model` yang diterima gateway: **nama pool** (merutekan ke model default pool) atau **`<pool>:<modelId>`** untuk model tambahan pada pool multi-model — daftar ID lengkap terlihat di `/v1/models`.
+
 ```bash
 # daftar model = nama pool
 curl http://127.0.0.1:3000/v1/models \
@@ -192,6 +199,7 @@ Setiap request `/v1/chat/completions` yang terautentikasi menulis satu baris JSO
 Tab **Monitoring** di dashboard menampilkan:
 
 - **KPI**: total request, token in/out, error rate, rata-rata latensi, rata-rata TTFT, total failover & cooldown.
+- **Connection Pool → Model** — diagram connection per pool (pilih via chip): logo provider + node model, garis connection **menyala** saat model sedang dipakai aktif (request ≤ 15 menit terakhir, dari `usage.jsonl`). Murni ilustrasi dari data yang sudah ada — **tanpa panggilan API ke upstream/key model**.
 - **Grafik token in/out** per bucket waktu (jam untuk `today`/`24h`, hari untuk `7d`/`30d`/`all`) dan **tabel 30 aktivitas terbaru** — selalu tampil.
 - Grup can-fold (collapsed default): **Kesehatan pool & key + latensi**, **atribusi per CLI + event failover/cooldown**, **CLI terdeteksi + router lokal**.
 - Filter rentang (`today`, `24h`, `7d`, `30d`, `all`) dan refresh otomatis tiap 10 detik selama tab aktif. Statistik (`/api/stats` + `/api/pools`) dipoll tiap 10 detik; hasil deteksi CLI (`/api/clients`, memuat probe router) hanya di-refresh bila sudah lebih dari 30 detik supaya tidak membebani.
@@ -221,11 +229,13 @@ Hanya **OpenCode** dan **Kilo CLI** yang punya tombol **Hubungkan** (auto-write 
 | `PUT` | `/api/providers/:id` | Ubah provider; `apiKey` kosong/tidak dikirim = pertahankan key lama |
 | `DELETE` | `/api/providers/:id` | Hapus provider |
 | `GET` | `/api/pools` | Semua pool + status key |
-| `POST` | `/api/pools` | Tambah pool (`name`, `baseURL`, `model?`, `keys[]`, `type?` `single`\|`mix`\|`split`, `source?`, `split?` untuk tipe split) |
+| `POST` | `/api/pools` | Tambah pool (`name`, `baseURL`, `model?`, `models[]?`, `keys[]`, `type?` `single`\|`mix`\|`split`, `source?`, `split?` untuk tipe split) |
 | `GET` | `/api/sources` | Daftar agent CLI sumber model (`{ id, label, kind, defaultBaseURL, defaultModels[] }`) |
 | `POST` | `/api/sources/:id/provision` | Buat pool otomatis dari `defaultModels` sumber (`{ models?, baseURL?, apiKey? }`); nama pool `<id>:<model>` |
-| `PUT` | `/api/pools/:name` | Ubah `baseURL` / `model` / `keys` (status key lama dipertahankan) |
+| `PUT` | `/api/pools/:name` | Ubah `baseURL` / `model` / `models[]` / `keys` (status key lama dipertahankan) |
 | `DELETE` | `/api/pools/:name` | Hapus pool |
+| `POST` | `/api/pools/:name/models` | Tambah model ke pool yang sudah jalan (`{ model, id?, baseURL? }` atau array `models[]`) — keys & status key tidak tersentuh; id duplikat → `409` |
+| `DELETE` | `/api/pools/:name/models/:id` | Hapus satu model dari pool (model terakhir tidak bisa dihapus → `400`) |
 | `PUT` | `/api/pools/:name/keys` | Ganti daftar key (status key yang sama dipertahankan) |
 | `POST` | `/api/pools/:name/keys` | Tambah satu key (`{ "key": "..." }`) |
 | `DELETE` | `/api/pools/:name/keys/:index` | Hapus key berdasarkan index |

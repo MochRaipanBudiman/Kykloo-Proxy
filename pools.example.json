@@ -21,6 +21,22 @@
         { "value": "sk-isi-api-key-inferway-anda", "used": 0, "cooldownUntil": 0, "lastError": "", "lastUsedAt": 0, "lastTestedAt": 0, "addedAt": 0 }
       ]
     },
+    "pool-a": {
+      "name": "pool-a",
+      "type": "single",
+      "source": "demo",
+      "baseURL": "https://api.inferway.ai/v1",
+      "model": "gpt-4o",
+      "models": [
+        { "id": "gpt-4o", "model": "gpt-4o", "baseURL": "" },
+        { "id": "claude", "model": "claude-sonnet", "baseURL": "https://api.anthropic.com/v1" },
+        { "id": "gemini-pro", "model": "gemini-pro", "baseURL": "" }
+      ],
+      "keys": [
+        { "value": "sk-isi-api-key-pertama-anda", "used": 0, "cooldownUntil": 0, "lastError": "", "lastUsedAt": 0, "lastTestedAt": 0, "addedAt": 0 },
+        { "value": "sk-isi-api-key-kedua-anda", "used": 0, "cooldownUntil": 0, "lastError": "", "lastUsedAt": 0, "lastTestedAt": 0, "addedAt": 0 }
+      ]
+    },
     "mix-coding": {
       "name": "mix-coding",
       "type": "mix",
