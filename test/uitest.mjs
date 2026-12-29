@@ -115,7 +115,8 @@ const STATUS_404 = await gwChat({ model: 'tidak-ada', messages: [{ role: 'user',
 const usageTrafficCount = fs.readFileSync(USAGE, 'utf8').split('\n').filter(Boolean).length;
 
 /* ---------- chrome CDP ---------- */
-const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=9333', '--window-size=1440,900', '--user-data-dir=/tmp/opencode/iw/prof-ui', 'about:blank'], { stdio: 'ignore' });
+const profileDir = '/tmp/opencode/iw/prof-ui-' + Date.now(); // profil Chrome unik per run: localStorage bersih antar-run (n1)
+const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=9333', '--window-size=1440,900', '--user-data-dir=' + profileDir, 'about:blank'], { stdio: 'ignore' });
 await sleep(1500);
 const list = await (await fetch('http://127.0.0.1:9333/json/list')).json();
 const ws = new WebSocket(list.find(t => t.type === 'page').webSocketDebuggerUrl);
@@ -539,12 +540,25 @@ check('T-UI: monitoring punya diagram connection pool → model', await ev(`${WA
   const svg = await waitFor(() => document.querySelector('#conn-diagram svg'), 6000);
   return !!svg;`));
 check('T-UI: pilih pool multi-ui → 3 node model + 3 garis connection', await ev(`${WAIT}
-  const chip = document.querySelector('#conn-pools [data-conn="multi-ui"]');
+  // Tunggu chip multi-ui muncul (render loader fresh) — svg lama dari kunjungan tab
+  // sebelumnya bisa sudah ada di DOM sebelum fetch pools selesai (race flaky).
+  const chip = await waitFor(() => document.querySelector('#conn-pools [data-conn="multi-ui"]'), 8000);
+  if (!chip) return 'no-chip';
   chip.click();
   const svg = document.querySelector('#conn-diagram svg');
   return svg ? svg.querySelectorAll('.conn-model-node').length + '/' + svg.querySelectorAll('.conn-line').length : '0/0';`) === '3/3');
 check('T-UI: meta diagram = jumlah model + aktif (15 mnt)', await ev(`return /\\d+ model · \\d+ aktif \\(15 mnt\\)/.test(document.getElementById('conn-meta').textContent)`));
 check('T-UI: logo provider inline SVG tampil di diagram', await ev(`return document.querySelectorAll('#conn-diagram svg .conn-node > g[transform]').length >= 4`));
+check('T-UI: edit pool — textarea models dikosongkan → simpan = 1 model default eksplisit', await ev(`${WAIT}
+  const card = document.querySelector('#pools .card[data-pool="multi-ui"]');
+  const ta = card.querySelector('[data-f="edit-models"]');
+  if (!ta) return 'no-textarea';
+  ta.value = '';
+  card.querySelector('.edit-form button[type="submit"]').click();
+  await new Promise(r => setTimeout(r, 700));
+  const d = await (await fetch('/api/pools')).json();
+  const p = d.pools['multi-ui'];
+  return p && p.models.length === 1 && p.models[0].id === 'gpt-4o' ? 'ok' : JSON.stringify(p && p.models);`) === 'ok');
 
 check('tidak ada error console / exception JS (desktop + mobile)', errors.length === 0, errors.join(' | '));
 console.log('desktop phase runtime errors:', deskErrors.length ? deskErrors : 'none');
@@ -552,4 +566,5 @@ console.log('desktop phase runtime errors:', deskErrors.length ? deskErrors : 'n
 console.log(`\n=== HASIL UI: ${pass} PASS, ${fail} FAIL ===`);
 if (fail) console.log('--- server log ---\n' + log.join(''));
 ws.close(); chrome.kill(); app.kill(); upstream.close();
+fs.rmSync(profileDir, { recursive: true, force: true }); // bersihkan profil Chrome run ini (n1)
 process.exit(fail ? 1 : 0);

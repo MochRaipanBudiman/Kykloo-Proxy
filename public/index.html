@@ -1658,7 +1658,7 @@ function poolCard(p, i){
         <p class="error" id="err-pool-edit-model-${i}" role="alert" hidden></p>
       </div>
       <div class="field">
-        <label for="pool-edit-models-${i}">Models <span class="hint">satu per baris · <code>model-id</code> atau <code>model-id | baseURL</code></span></label>
+        <label for="pool-edit-models-${i}">Models <span class="hint">satu per baris · <code>model-id</code> atau <code>model-id | baseURL</code> · kosong = satu model default</span></label>
         <textarea id="pool-edit-models-${i}" data-f="edit-models" rows="4" spellcheck="false" placeholder="mis. gpt-4o&#10;claude-3-5-sonnet | https://api.anthropic.com/v1"></textarea>
         <p class="error" id="err-pool-edit-models-${i}" role="alert" hidden></p>
         <p class="hint" style="margin-top:6px">Baris pertama = model default (juga dibaca dari nama pool). Semua model berbagi API key pool; model tambahan terlihat di CLI sebagai <code>&lt;pool&gt;:&lt;model&gt;</code>.</p>
@@ -1902,7 +1902,8 @@ async function savePoolEdit(p, i){
   try{
     await apiFetch('/api/pools/' + encodeURIComponent(p.name), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ baseURL: url, model, models: models.length ? models : undefined, source, type, keys, split: split || undefined })
+      // Baris model kosong → satu model default eksplisit (bukan diam-diam pertahankan model lama).
+      body: JSON.stringify({ baseURL: url, model, models: models.length ? models : [{ id: model, model, baseURL: '' }], source, type, keys, split: split || undefined })
     });
     toast('Model pool "' + p.name + '" disimpan.', 'ok');
     await loadPools();

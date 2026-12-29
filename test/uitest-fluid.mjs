@@ -73,7 +73,8 @@ for (const [name, baseURL] of [
 }
 
 // ---------- chrome CDP ----------
-const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=9334', '--window-size=1440,900', '--user-data-dir=/tmp/opencode/iw/prof-fluid', 'about:blank'], { stdio: 'ignore' });
+const profileDirFluid = '/tmp/opencode/iw/prof-fluid-' + Date.now(); // profil Chrome unik per run: localStorage bersih antar-run (n1)
+const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=9334', '--window-size=1440,900', '--user-data-dir=' + profileDirFluid, 'about:blank'], { stdio: 'ignore' });
 await sleep(1600);
 const list = await (await fetch('http://127.0.0.1:9334/json/list')).json();
 const ws = new WebSocket(list.find(t => t.type === 'page').webSocketDebuggerUrl);
@@ -147,5 +148,6 @@ check('pools @390px: 1 kolom (menyempit)', poolsNarrow === 1, 'kolom=' + poolsNa
 console.log(`\n=== HASIL FLUID: ${pass} PASS, ${fail} FAIL ===`);
 if (fail) console.log('--- server log ---\n' + log.join(''));
 ws.close(); chrome.kill(); app.kill('SIGKILL'); upstream.close();
+fs.rmSync(profileDirFluid, { recursive: true, force: true }); // bersihkan profil Chrome run ini (n1)
 await sleep(250);
 process.exit(fail ? 1 : 0);
