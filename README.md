@@ -66,6 +66,8 @@ Saat pertama jalan, `settings.json` dibuat otomatis berisi peta token `tokens`:
 
 ## 3 Langkah Pakai
 
+Install pertama dimulai **kosong** — tanpa pool atau data contoh bawaan; semua isian di bawah dibuat sendiri.
+
 1. **Isi model pool** — tab **Models & Keys** → tambahkan nama model (ID yang dibaca CLI), Base URL provider (tanpa `/chat/completions`), dan satu atau lebih API key. Tombol **Ambil model** mengambil daftar model dari endpoint `/models` provider.
 2. **Hubungkan CLI** — tab **Pakai di CLI** → cek kartu **Deteksi CLI otomatis**, lalu klik **Hubungkan ke Kilo CLI** / **Hubungkan ke OpenCode**. Aplikasi menambahkan provider `kykloo-router` ke config global CLI (backup `.bak` dibuat; provider lain dan field `model` yang sudah ada tidak diubah) memakai token CLI tersebut.
 3. **Pilih model di CLI** — restart sesi CLI, pilih provider **Kyklóo Router**, lalu pilih model pool yang diinginkan. Biarkan `npm start` jalan selama CLI dipakai. Pantau pemakaian di tab **Monitoring**.
@@ -387,8 +389,7 @@ Kyklóo/
 ├── deploy/prometheus.yml # scrape config /metrics
 ├── .github/workflows/ci.yml # CI: test (node 20/22) + docker build
 ├── .env.example       # template konfigurasi production
-├── pools.example.json # contoh format pools.json
-├── pools.json         # data pool Anda (tidak di-commit)
+├── pools.json         # data pool Anda (tidak di-commit; dibuat otomatis kosong saat start pertama)
 └── usage.jsonl        # log pemakaian (tidak di-commit; dibuat saat request pertama)
 ```
 
