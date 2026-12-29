@@ -239,6 +239,9 @@ textarea{resize:vertical;min-height:120px}
 .kpi.warn .kpi-value{color:var(--amber)}
 .kpi.err .kpi-value{color:var(--magenta)}
 .kpi-sub{font-family:var(--mono);font-size:11px;color:var(--dim);margin-top:5px;line-height:1.55;overflow-wrap:anywhere}
+.pg-response{font-family:var(--mono);font-size:13px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;min-height:120px;max-height:340px;overflow:auto;color:var(--text)}
+.chart-modes{display:flex;gap:6px}
+.chart-mode-btn.is-active{color:var(--cyan);border-color:var(--cyan)}
 .mon-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;align-items:start;margin-bottom:16px}
 .mon-grid > .card{margin:0;height:100%}
 .mon-full{margin-bottom:16px}
@@ -437,6 +440,10 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
       <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span>
       <span>Monitoring</span>
       <span class="badge" id="badge-monitor" title="request pada rentang terpilih">0</span>
+    </button>
+    <button class="tab" type="button" role="tab" id="tab-playground" aria-controls="panel-playground" aria-selected="false" tabindex="-1" data-tab="playground">
+      <span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
+      <span>Playground</span>
     </button>
   </nav>
   <p class="app-intro">Kyklóo — dashboard lokal + gateway OpenAI-compatible: kelola pool API key per model, dirotasi round-robin dengan cooldown otomatis, failover, dan meter usage per CLI.</p>
@@ -803,7 +810,13 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
     <div class="card mon-full">
       <div class="mon-card-head">
         <h3>Token In / Out</h3>
-        <span class="meta" id="mon-chart-meta"></span>
+        <span style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
+          <span class="chart-modes" role="group" aria-label="Mode grafik">
+            <button type="button" class="btn sm ghost chart-mode-btn is-active" id="chart-mode-token" data-mode="token">Token</button>
+            <button type="button" class="btn sm ghost chart-mode-btn" id="chart-mode-cost" data-mode="cost">Biaya</button>
+          </span>
+          <span class="meta" id="mon-chart-meta"></span>
+        </span>
       </div>
       <div class="chart-scroll" id="mon-chart"></div>
       <div class="chart-legend"><span><i class="in"></i>Prompt (in)</span><span><i class="out"></i>Completion (out)</span><span>tinggi batang = total token per bucket</span></div>
@@ -908,6 +921,52 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
         </div>
       </div>
     </details>
+  </section>
+
+  <!-- ============ TAB: PLAYGROUND (chat test pools/models) ============ -->
+  <section class="tabpanel" id="panel-playground" role="tabpanel" aria-labelledby="tab-playground" tabindex="0" hidden>
+    <div class="pane-grid">
+      <div class="pane-main">
+        <div class="pane-head">
+          <div>
+            <h2 id="playground-heading" tabindex="-1">🧪 Playground</h2>
+            <p class="pane-sub">Tes pool &amp; model langsung dari dashboard — streaming, biaya per request, tanpa menghubungkan CLI.</p>
+          </div>
+        </div>
+        <div class="card" style="padding:16px">
+          <div class="field">
+            <label for="pg-model">Pool / model</label>
+            <select id="pg-model" aria-label="Pilih pool atau model"></select>
+            <p class="hint" style="margin-top:6px">Pilihan: nama pool (model default) dan <code>&lt;pool&gt;:&lt;model&gt;</code> untuk model tambahan.</p>
+          </div>
+          <div class="field">
+            <label for="pg-input">Prompt</label>
+            <textarea id="pg-input" rows="4" placeholder="mis. Halo! Perkenalkan diri kamu dalam satu kalimat." autocomplete="off"></textarea>
+          </div>
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="btn primary" id="pg-send">▶ Kirim</button>
+            <label style="display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted);cursor:pointer">
+              <input type="checkbox" id="pg-stream" checked> streaming
+            </label>
+            <span class="meta" id="pg-status" aria-live="polite"></span>
+          </div>
+        </div>
+        <div class="card" style="padding:16px;margin-top:16px">
+          <div class="mon-card-head">
+            <h3>Respons</h3>
+            <span class="meta" id="pg-meta"></span>
+          </div>
+          <div id="pg-response" class="pg-response" aria-live="polite">Respons akan muncul di sini…</div>
+        </div>
+        <div class="card" style="padding:16px;margin-top:16px">
+          <div class="mon-card-head">
+            <h3>Riwayat Sesi</h3>
+            <span class="meta" id="pg-history-meta"></span>
+          </div>
+          <div id="pg-history" class="mini-list"><div class="mon-note">Belum ada request di sesi ini.</div></div>
+        </div>
+      </div>
+    </div>
   </section>
 
 </main>
@@ -1106,12 +1165,180 @@ function confirmDialog({ title, message, confirmLabel }){
   });
 })();
 
+/* ---------- Playground: chat test pools/models ---------- */
+const pgHistory = [];
+let pgBusy = false;
+
+// Opsi select Playground: nama pool (model default) + <pool>:<modelId> untuk model lain.
+function pgModelOptions(){
+  const sel = $('pg-model');
+  if(!sel) return;
+  const keep = sel.value;
+  const opts = [];
+  for(const p of state.pools || []){
+    opts.push({ value: p.name, label: p.name + ' (default)' });
+    const models = (p.models && p.models.length) ? p.models : [{ id: p.model || p.name }];
+    for(const m of models){
+      if(m.id && m.id !== p.name && m.id !== (p.model || p.name)) opts.push({ value: p.name + ':' + m.id, label: p.name + ':' + m.id });
+    }
+  }
+  sel.innerHTML = opts.length
+    ? opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('')
+    : '<option value="">(belum ada pool — tambah di tab Models &amp; Keys)</option>';
+  if(keep && opts.some(o => o.value === keep)) sel.value = keep;
+}
+
+async function pgToken(){
+  if(!state.cli || !state.cli.tokens){
+    try{ state.cli = await apiFetch('/api/cli-info'); }catch(e){ return ''; }
+  }
+  const t = state.cli && state.cli.tokens;
+  return (t && t.default) || (state.cli && state.cli.token) || '';
+}
+
+// Estimasi biaya client-side: harga model (state.pricing) × token respons.
+function pgCost(modelName, usage){
+  const pricing = state.pricing || {};
+  const entry = pricing[modelName];
+  if(!entry || !usage) return null;
+  const p = Number(entry.prompt) || 0;
+  const c = Number(entry.completion) || 0;
+  return ((Number(usage.prompt_tokens) || 0) * p + (Number(usage.completion_tokens) || 0) * c) / 1e6;
+}
+
+async function pgSend(){
+  if(pgBusy) return;
+  const sel = $('pg-model');
+  const model = sel ? sel.value : '';
+  const text = $('pg-input').value.trim();
+  if(!model){ toast('Belum ada pool/model — tambah pool di tab Models & Keys.', 'error'); return; }
+  if(!text){ toast('Prompt masih kosong.', 'error'); $('pg-input').focus(); return; }
+  const token = await pgToken();
+  if(!token){ toast('Token gateway tidak ditemukan — muat ulang halaman.', 'error'); return; }
+  pgBusy = true;
+  const sendBtn = $('pg-send');
+  sendBtn.disabled = true; sendBtn.textContent = '⏳ Mengirim…';
+  $('pg-status').textContent = 'request…';
+  const respEl = $('pg-response');
+  const metaEl = $('pg-meta');
+  respEl.textContent = '';
+  const stream = $('pg-stream').checked;
+  const t0 = Date.now();
+  try{
+    const res = await fetch('/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: text }], stream, ...(stream ? { stream_options: { include_usage: true } } : {}) })
+    });
+    const ct = res.headers.get('content-type') || '';
+    if(!res.ok){
+      const t = await res.text();
+      let msg = t.slice(0, 200);
+      try{ const j = JSON.parse(t); msg = (j.error && j.error.message) || msg; }catch(e){ /* teks polos */ }
+      respEl.textContent = 'Error ' + res.status + ': ' + msg;
+      metaEl.textContent = 'HTTP ' + res.status;
+      pgPushHistory(model, '⚠ HTTP ' + res.status, null, res.status, null);
+      return;
+    }
+    if(stream && ct.includes('event-stream')){
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '', full = '', usage = null, modelName = model;
+      for(;;){
+        const chunk = await reader.read();
+        if(chunk.done) break;
+        buf += dec.decode(chunk.value, { stream: true });
+        let nl;
+        while((nl = buf.indexOf('\n')) >= 0){
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if(!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if(!payload || payload === '[DONE]') continue;
+          try{
+            const obj = JSON.parse(payload);
+            if(obj && typeof obj.model === 'string' && obj.model) modelName = obj.model;
+            if(obj && obj.usage) usage = obj.usage;
+            const d = obj && obj.choices && obj.choices[0] && obj.choices[0].delta && obj.choices[0].delta.content;
+            if(d){ full += d; respEl.textContent = full; }
+          }catch(e){ /* lewati chunk SSE rusak */ }
+        }
+      }
+      const ms = Date.now() - t0;
+      const cost = pgCost(modelName, usage);
+      const tok = usage ? (usage.total_tokens || ((Number(usage.prompt_tokens) || 0) + (Number(usage.completion_tokens) || 0))) : null;
+      metaEl.textContent = `stream · ${ms} ms` + (tok ? ` · ${tok} tokens` : '') + (cost !== null ? ' · ' + fmtMoney(cost) : '');
+      pgPushHistory(model, full, usage, 200, cost);
+      return;
+    }
+    const data = await res.json();
+    const content = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+    respEl.textContent = content || JSON.stringify(data, null, 2);
+    const ms = Date.now() - t0;
+    const usage = (data && data.usage) || null;
+    const modelName = (data && typeof data.model === 'string' && data.model) || model;
+    const cost = pgCost(modelName, usage);
+    metaEl.textContent = `${ms} ms` + (usage && usage.total_tokens ? ` · ${usage.total_tokens} tokens` : '') + (cost !== null ? ' · ' + fmtMoney(cost) : '');
+    pgPushHistory(model, String(content || ''), usage, 200, cost);
+  }catch(err){
+    respEl.textContent = 'Request gagal: ' + err.message;
+    metaEl.textContent = '';
+    pgPushHistory(model, '⚠ ' + err.message, null, 0, null);
+  }finally{
+    pgBusy = false;
+    sendBtn.disabled = false;
+    sendBtn.textContent = '▶ Kirim';
+    $('pg-status').textContent = '';
+  }
+}
+
+function pgPushHistory(model, content, usage, status, cost){
+  pgHistory.unshift({ time: Date.now(), model, content: String(content || '').slice(0, 140), usage, status, cost });
+  if(pgHistory.length > 20) pgHistory.pop();
+  renderPgHistory();
+}
+
+function renderPgHistory(){
+  const el = $('pg-history');
+  if(!el) return;
+  const metaEl = $('pg-history-meta');
+  if(metaEl) metaEl.textContent = pgHistory.length ? pgHistory.length + ' request (sesi ini)' : '';
+  if(!pgHistory.length){ el.innerHTML = '<div class="mon-note">Belum ada request di sesi ini.</div>'; return; }
+  el.innerHTML = pgHistory.map(h => `<div class="mini-row">
+    <div class="mini-main">
+      <div class="mini-title">${esc(h.model)} ${h.status && h.status !== 200 ? `<span class="chip err">${h.status}</span>` : ''}</div>
+      <div class="mini-sub" style="overflow-wrap:anywhere" title="${esc(h.content)}">${esc(h.content) || '(kosong)'}</div>
+    </div>
+    <div class="mini-side">${h.cost !== null && h.cost !== undefined ? `<span class="chip" title="Estimasi biaya request">${fmtMoney(h.cost)}</span>` : ''}${h.usage ? `<span class="chip">${h.usage.total_tokens || 0} tok</span>` : ''}</div>
+  </div>`).join('');
+}
+
+async function initPlayground(){
+  renderPgHistory();
+  try{
+    const [poolsD, pricingD, cliD] = await Promise.all([
+      (state.pools && state.pools.length) ? Promise.resolve(null) : apiFetch('/api/pools').catch(() => null),
+      state.pricing ? Promise.resolve(null) : apiFetch('/api/settings/pricing').catch(() => null),
+      (state.cli && state.cli.tokens) ? Promise.resolve(null) : apiFetch('/api/cli-info').catch(() => null)
+    ]);
+    if(poolsD && poolsD.pools) state.pools = Object.values(poolsD.pools);
+    if(pricingD && pricingD.pricing) state.pricing = pricingD.pricing;
+    if(cliD && cliD.tokens) state.cli = cliD;
+  }catch(e){ /* data playground bersifat opsional */ }
+  pgModelOptions();
+}
+
+$('pg-send').addEventListener('click', pgSend);
+$('pg-input').addEventListener('keydown', (e) => {
+  if((e.metaKey || e.ctrlKey) && e.key === 'Enter'){ e.preventDefault(); pgSend(); }
+});
+
 /* ---------- tabs ---------- */
 const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
 function activateTab(name, opts){
   opts = opts || {};
   if(name === 'providers') name = 'pools'; // tab lama digabung ke Models & Keys
-  if(!['pools', 'cli', 'monitor'].includes(name)) name = 'pools';
+  if(!['pools', 'cli', 'monitor', 'playground'].includes(name)) name = 'pools';
   state.tab = name;
   try{ localStorage.setItem('kykloo-tab', name); }catch(e){}
   tabs.forEach(t => {
@@ -1129,6 +1356,7 @@ function activateTab(name, opts){
   if(name === 'pools' && opts.load !== false) loadModelSources();
   if(name === 'cli' && opts.load !== false) loadCli();
   if(name === 'monitor' && opts.load !== false) loadMonitoring(false);
+  if(name === 'playground' && opts.load !== false) initPlayground();
 }
 tabs.forEach(t => {
   t.addEventListener('click', () => {
@@ -1455,6 +1683,7 @@ async function loadPools(focusId){
     const d = await apiFetch('/api/pools');
     state.pools = Object.values((d && d.pools) || {});
     renderPools(focusId);
+    pgModelOptions(); // opsi Playground ikut update pool
     loadCli();
   }catch(e){
     state.pools = [];
@@ -1481,6 +1710,14 @@ function renderPools(focusId){
         <div class="empty-ico" aria-hidden="true">✧</div>
         <p>Belum ada model pool.</p>
         <span>Tambahkan nama model, Base URL provider, dan minimal satu API key. Pool = satu atau lebih model yang dibaca CLI — satu set API key dipakai bersama.</span>
+      </div>
+      <div class="card" style="margin-top:12px" id="firstrun-card">
+        <div class="mon-card-head"><h3>Mulai di sini</h3><span class="meta">3 langkah</span></div>
+        <div class="mini-list">
+          <div class="mini-row"><div class="mini-main"><div class="mini-title">1. Tambah pool</div><div class="mini-sub">Pakai ⚡ Quick Connect (satu klik) atau form "Model Pool Baru" — nama model, Base URL provider, dan API key.</div></div></div>
+          <div class="mini-row"><div class="mini-main"><div class="mini-title">2. Tes di Playground</div><div class="mini-sub">Uji model langsung dari dashboard (tab Playground) sebelum menghubungkan CLI.</div></div></div>
+          <div class="mini-row"><div class="mini-main"><div class="mini-title">3. Hubungkan CLI</div><div class="mini-sub">Tab "Pakai di CLI" → deteksi otomatis → tombol Hubungkan ke Kilo CLI / OpenCode.</div></div></div>
+        </div>
       </div>`;
     if(focusId) focusEl(focusId);
     return;
@@ -2489,6 +2726,7 @@ async function loadMonitoring(silent){
     if(pricing && pricing.pricing) state.pricing = pricing.pricing;
     state.monPools = (pools && pools.pools) || {};
     state.pools = Object.values(state.monPools); // Update state.pools for key health/mapping
+    pgModelOptions(); // opsi Playground ikut update pool
     renderPricingEditor();
     renderMonitorDetection();
     renderMonitoring();
@@ -2592,8 +2830,13 @@ function renderMonitoring(){
   // ----- chart -----
   const buckets = Array.isArray(s.buckets) ? s.buckets : [];
   const hourly = s.range === 'today' || s.range === '24h';
-  const maxTok = buckets.reduce((m, b) => Math.max(m, Number(b.total_tokens) || 0), 0);
-  $('mon-chart-meta').textContent = buckets.length ? `${fmtNum(t.total_tokens)} token · ${buckets.length} bucket` : '';
+  // Mode grafik: 'token' (default) atau 'cost' (estimasi biaya per bucket).
+  const costMode = state.chartMode === 'cost';
+  const maxTok = buckets.reduce((m, b) => Math.max(m, costMode ? (Number(b.estimated_cost) || 0) : (Number(b.total_tokens) || 0)), 0);
+  const totalCost = buckets.reduce((acc, b) => acc + (Number(b.estimated_cost) || 0), 0);
+  $('mon-chart-meta').textContent = buckets.length
+    ? (costMode ? `estimasi ${fmtMoney(totalCost)} · ${buckets.length} bucket` : `${fmtNum(t.total_tokens)} token · ${buckets.length} bucket`)
+    : '';
   if(!buckets.length){
     $('mon-chart').innerHTML = '<div class="mon-note">Belum ada pemakaian pada rentang ini. Jalankan request lewat gateway <code>/v1/chat/completions</code> untuk melihat grafik.</div>';
   }else{
@@ -2602,11 +2845,15 @@ function renderMonitoring(){
       const total = Number(b.total_tokens) || 0;
       const pin = Number(b.prompt_tokens) || 0;
       const pout = Number(b.completion_tokens) || 0;
-      const h = maxTok > 0 ? Math.max(total > 0 ? 4 : 2, Math.round((total / maxTok) * 100)) : 2;
+      const cost = Number(b.estimated_cost) || 0;
+      const val = costMode ? cost : total;
+      const h = maxTok > 0 ? Math.max(val > 0 ? 4 : 2, Math.round((val / maxTok) * 100)) : 2;
       const inPct = total > 0 ? Math.round((pin / total) * 100) : 0;
       const outPct = total > 0 ? 100 - inPct : 0;
-      const tip = `${fmtBucket(b.t, hourly)} · ${fmtInt(b.requests)} req · in ${fmtInt(pin)} / out ${fmtInt(pout)} token · ${fmtMs(b.avg_latency_ms)}`;
-      return `<div class="chart-col${total > 0 ? '' : ' is-empty'}" title="${esc(tip)}"><div class="chart-stack" style="height:${h}%"><div class="chart-seg in" style="height:${inPct}%"></div><div class="chart-seg out" style="height:${outPct}%"></div></div></div>`;
+      const tip = costMode
+        ? `${fmtBucket(b.t, hourly)} · ${fmtInt(b.requests)} req · biaya ${fmtMoney(cost)}`
+        : `${fmtBucket(b.t, hourly)} · ${fmtInt(b.requests)} req · in ${fmtInt(pin)} / out ${fmtInt(pout)} token · ${fmtMs(b.avg_latency_ms)}`;
+      return `<div class="chart-col${val > 0 ? '' : ' is-empty'}" title="${esc(tip)}"><div class="chart-stack" style="height:${h}%"><div class="chart-seg in" style="height:${inPct}%"></div><div class="chart-seg out" style="height:${outPct}%"></div></div></div>`;
     }).join('');
     const labelCols = buckets.map((b, i) => `<span>${i % labelStep === 0 ? esc(fmtBucket(b.t, hourly)) : ''}</span>`).join('');
     $('mon-chart').innerHTML = `<div class="chart-inner" style="--n:${buckets.length}">
@@ -2791,6 +3038,11 @@ $('pricing-add').addEventListener('click', () => {
   bindPricingRows();
 });
 $('pricing-save').addEventListener('click', savePricing);
+document.querySelectorAll('.chart-mode-btn').forEach(b => b.addEventListener('click', () => {
+  state.chartMode = b.dataset.mode === 'cost' ? 'cost' : 'token';
+  document.querySelectorAll('.chart-mode-btn').forEach(x => x.classList.toggle('is-active', x === b));
+  renderMonitoring();
+}));
 $('sources-refresh').addEventListener('click', () => { loadSources(); });
 
 /* ---------- monitoring auto-refresh (10s saat tab aktif) ---------- */
@@ -3022,9 +3274,12 @@ function renderPoolConnections(){
   const stats = state.stats || {};
   const byModel = Array.isArray(stats.byModel) ? stats.byModel : [];
   const now = Date.now();
-  // Cocokkan stat byModel terhadap entri model pool: kunci byModel = id entri (modelId event
-  // baru) atau nama model upstream (event lama) — garis tetap menyala saat id ≠ model upstream.
-  const statFor = (poolName, m) => byModel.find(b => b.pool === poolName && (b.model === m.id || b.model === m.model)) || null;
+  // Cocokkan stat byModel terhadap entri model pool — dua pass: id entri menang atas nama
+  // model upstream (minor n-b judge round 2: id satu entri bisa sama dengan nama model
+  // entri lain; pass pertama memisahkan kedua makna kunci).
+  const statFor = (poolName, m) => byModel.find(b => b.pool === poolName && b.model === m.id)
+    || byModel.find(b => b.pool === poolName && b.model === m.model)
+    || null;
   const isActive = (s) => !!(s && s.lastUsedAt && (now - s.lastUsedAt) <= CONN_ACTIVE_MS);
 
   // Pilihan default: pool yang modelnya paling baru dipakai; fallback pool pertama.

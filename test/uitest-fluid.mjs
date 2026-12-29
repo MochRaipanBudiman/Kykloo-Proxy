@@ -61,6 +61,8 @@ const app = spawn(process.execPath, ['server.js'], {
 app.stdout.on('data', d => log.push(String(d)));
 app.stderr.on('data', d => log.push('ERR ' + String(d)));
 for (let i = 0; i < 40; i++) { try { if ((await fetch(BASE + '/api/cli-info')).ok) break; } catch {} await sleep(150); }
+// Guard: proses child mati (port dipakai proses lama) → gagal eksplisit, bukan test server yatim.
+if (app.exitCode !== null) { console.error('--- uitest-fluid: server gagal start ---\n' + log.join('')); process.exit(1); }
 for (const m of ['deepseek-chat', 'freebuff:deepseek', 'kilo:qwen', 'mix-collab']) {
   await fetch(BASE + '/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN }, body: JSON.stringify({ model: m, messages: [{ role: 'user', content: 'hi' }] }) });
 }
@@ -99,7 +101,7 @@ const WIDTHS = [
 for (const { w, h, label } of WIDTHS) {
   await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: w < 700 });
   await sleep(450);
-  for (const tab of ['pools', 'cli', 'monitor']) {
+  for (const tab of ['pools', 'cli', 'monitor', 'playground']) {
     await ev(`document.getElementById('tab-${tab}').click(); return true`);
     await sleep(430);
     const ov = await ev(`return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }`);
@@ -148,6 +150,9 @@ check('pools @390px: 1 kolom (menyempit)', poolsNarrow === 1, 'kolom=' + poolsNa
 console.log(`\n=== HASIL FLUID: ${pass} PASS, ${fail} FAIL ===`);
 if (fail) console.log('--- server log ---\n' + log.join(''));
 ws.close(); chrome.kill(); app.kill('SIGKILL'); upstream.close();
+// n-a (judge round 2): tunggu Chrome benar-benar exit sebelum hapus profil —
+// rmSync yang race dengan shutdown Chrome menyisakan direktori skeleton.
+await new Promise(res => { const t = setTimeout(res, 2500); chrome.once('exit', () => { clearTimeout(t); res(); }); });
 fs.rmSync(profileDirFluid, { recursive: true, force: true }); // bersihkan profil Chrome run ini (n1)
 await sleep(250);
 process.exit(fail ? 1 : 0);

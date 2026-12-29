@@ -95,6 +95,8 @@ const app = spawn(process.execPath, ['server.js'], {
 app.stdout.on('data', d => log.push(String(d)));
 app.stderr.on('data', d => log.push('ERR ' + String(d)));
 for (let i = 0; i < 40; i++) { try { if ((await fetch(BASE + '/api/cli-info')).ok) break; } catch {} await sleep(150); }
+// Guard: proses child mati (port dipakai proses lama) → gagal eksplisit, bukan test server yatim.
+if (app.exitCode !== null) { console.error('--- uitest: server gagal start ---\n' + log.join('')); process.exit(1); }
 
 /* ---------- generate traffic gateway untuk tab Monitoring ---------- */
 const cliInfo0 = await (await fetch(BASE + '/api/cli-info')).json();
@@ -452,7 +454,7 @@ check('mobile: tabs bar fixed di bawah, 3 kolom, ikon tersembunyi', await ev(`
   const dir = getComputedStyle(document.querySelector('.tab')).flexDirection;
   return { pos: cs.position, cols, ico: ico.display, dir, bottom: Math.round(r.bottom), inner: innerHeight };`).then(r => r.pos === 'fixed' && r.cols === 3 && r.ico === 'none' && r.dir === 'column' && Math.abs(r.bottom - r.inner) <= 1));
 const mobTabs = await ev(`return Array.from(document.querySelectorAll('.tabs .tab')).map(t => t.textContent.replace(/\\s+/g,' ').trim())`);
-check('mobile: 3 tab tampil & berlabel (Models & Keys, CLI, Monitoring)', mobTabs.length === 3 && /^Models & Keys\b/.test(mobTabs[0]) && /^Pakai di CLI\b/.test(mobTabs[1]) && /^Monitoring\b/.test(mobTabs[2]), JSON.stringify(mobTabs));
+check('mobile: 4 tab tampil & berlabel (Models & Keys, CLI, Monitoring, Playground)', mobTabs.length === 4 && /^Models & Keys\b/.test(mobTabs[0]) && /^Pakai di CLI\b/.test(mobTabs[1]) && /^Monitoring\b/.test(mobTabs[2]) && /^Playground\b/.test(mobTabs[3]), JSON.stringify(mobTabs));
 check('mobile: tombol "+ Provider baru" / "+ Model baru" terlihat (only-mobile)', await ev(`return getComputedStyle(document.querySelector('[data-open="drawer-provider"]')).display !== 'none'`));
 // provider drawer
 const pDrawer = await ev(`${WAIT}
@@ -582,11 +584,63 @@ check('T-COST: pool dengan budget → chip budget di kartu pool', await ev(`${WA
   const card = document.querySelector('#pools .card[data-pool="multi-ui"]');
   return card && /budget/.test(card.innerHTML) && /\\$25/.test(card.innerHTML) ? 'ok' : 'no-chip';`) === 'ok');
 
+/* ===== T-PG: Playground tab (chat test pools/models) ===== */
+check('T-PG: tab Playground ada + panel terbuka saat diklik', await ev(`${WAIT}
+  document.getElementById('tab-playground').click();
+  await new Promise(r => setTimeout(r, 700));
+  return !document.getElementById('panel-playground').hidden && document.getElementById('tab-playground').getAttribute('aria-selected') === 'true';`));
+check('T-PG: opsi model dari pool (multi-ui tersedia)', await ev(`return [...document.querySelectorAll('#pg-model option')].map(o => o.value).includes('multi-ui')`));
+const pgSendRes = await ev(`${WAIT}
+  const sel = document.getElementById('pg-model');
+  const before = { initialResp: document.getElementById('pg-response').textContent.slice(0, 40), optCount: sel.options.length };
+  sel.value = 'multi-ui';
+  document.getElementById('pg-input').value = 'halo playground';
+  const btn = document.getElementById('pg-send');
+  btn.click();
+  await new Promise(r => setTimeout(r, 300));
+  const mid = { busy: pgBusy, disabled: btn.disabled, btnText: btn.textContent.slice(0, 20), status: document.getElementById('pg-status').textContent };
+  const done = await waitFor(() => !btn.disabled, 15000);
+  const txt = document.getElementById('pg-response').textContent;
+  const meta = document.getElementById('pg-meta').textContent;
+  return JSON.stringify({ done, mid, before, txt: txt.slice(0, 80), meta: meta.slice(0, 80), hist: pgHistory.length, typeofPgSend: typeof pgSend, model: sel.value });`);
+check('T-PG: kirim prompt (stream) → respons mock tampil', /"done":true/.test(pgSendRes) && /halo/.test(pgSendRes), String(pgSendRes));
+const pgMetaRes = await ev(`return document.getElementById('pg-meta').textContent`);
+check('T-PG: meta respons memuat ms + tokens + biaya (pricing gpt-4o dari T-COST)', /\d+ ms/.test(pgMetaRes) && /tokens/.test(pgMetaRes) && /\$/.test(pgMetaRes), String(pgMetaRes));
+const pgHistRes = await ev(`return document.querySelectorAll('#pg-history .mini-row').length + '|' + document.getElementById('pg-history-meta').textContent`);
+check('T-PG: riwayat sesi terisi', /^1\|1 request/.test(pgHistRes), String(pgHistRes));
+
+/* ===== T-QW: toggle grafik Token|Biaya + kartu panduan first-run ===== */
+check('T-QW: toggle grafik Token | Biaya berganti mode', await ev(`${WAIT}
+  document.getElementById('tab-monitor').click();
+  await new Promise(r => setTimeout(r, 900));
+  const cost = document.getElementById('chart-mode-cost');
+  if (!cost) return 'no-toggle';
+  cost.click();
+  await new Promise(r => setTimeout(r, 350));
+  const meta = document.getElementById('mon-chart-meta').textContent;
+  const ok = cost.classList.contains('is-active') && !document.getElementById('chart-mode-token').classList.contains('is-active') && (!meta || /estimasi/.test(meta));
+  document.getElementById('chart-mode-token').click();
+  return ok;`) === true);
+const frRes = await ev(`${WAIT}
+  const list = await (await fetch('/api/pools')).json();
+  for (const n of Object.keys(list.pools || {})) await fetch('/api/pools/' + encodeURIComponent(n), { method: 'DELETE' });
+  document.querySelector('[data-refresh="pools"]').click();
+  const card = await waitFor(() => document.getElementById('firstrun-card'), 8000);
+  const steps = card ? card.querySelectorAll('.mini-row').length : 0;
+  await fetch('/api/pools', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'deepseek-chat', baseURL: '${UP}', model: 'mock-up-deepseek', keys: ['sk-rw-1'] }) });
+  await fetch('/api/pools', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'gemini-flash', baseURL: '${UP}', model: 'gemini-flash', keys: ['sk-rw-2'] }) });
+  await fetch('/api/pools', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'multi-ui', baseURL: '${UP}', keys: ['sk-mu-1', 'sk-mu-2'], models: ['gpt-4o', { id: 'claude', model: 'claude-sonnet' }, 'gemini-pro'], source: 'demo' }) });
+  return steps === 3 ? 'ok' : 'steps=' + steps + ' pools=' + Object.keys(list.pools || {}).join('/');`);
+check('T-QW: kartu panduan first-run saat pool kosong (3 langkah)', frRes === 'ok', String(frRes));
+
 check('tidak ada error console / exception JS (desktop + mobile)', errors.length === 0, errors.join(' | '));
 console.log('desktop phase runtime errors:', deskErrors.length ? deskErrors : 'none');
 
 console.log(`\n=== HASIL UI: ${pass} PASS, ${fail} FAIL ===`);
 if (fail) console.log('--- server log ---\n' + log.join(''));
 ws.close(); chrome.kill(); app.kill(); upstream.close();
+// n-a (judge round 2): tunggu Chrome benar-benar exit sebelum hapus profil —
+// rmSync yang race dengan shutdown Chrome menyisakan direktori skeleton.
+await new Promise(res => { const t = setTimeout(res, 2500); chrome.once('exit', () => { clearTimeout(t); res(); }); });
 fs.rmSync(profileDir, { recursive: true, force: true }); // bersihkan profil Chrome run ini (n1)
 process.exit(fail ? 1 : 0);
