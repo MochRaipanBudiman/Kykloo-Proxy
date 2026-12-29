@@ -266,6 +266,14 @@ curl -X POST http://127.0.0.1:3000/api/pools \
   -d '{"name":"deepseek-chat","baseURL":"https://api.deepseek.com/v1","keys":["sk-...","sk-..."]}'
 ```
 
+Pool multi-model — satu set API key untuk beberapa model (tambah/hapus model setelah pool jalan: `POST`/`DELETE /api/pools/:name/models`):
+
+```bash
+curl -X POST http://127.0.0.1:3000/api/pools \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"pool-a","baseURL":"https://api.inferway.ai/v1","keys":["sk-..."],"models":["gpt-4o",{"id":"claude","model":"claude-sonnet"},"gemini-pro"]}'
+```
+
 Error API management berbentuk `{ "error": "pesan" }`. Error gateway (`/v1/*`) berbentuk OpenAI `{ "error": { "message", "type", ... } }` — termasuk JSON request rusak (`invalid_request_error`).
 
 Semua `/api/*` punya guard origin: request browser dengan `Origin` beda host atau `sec-fetch-site: cross-site` ditolak `403` (`origin tidak diizinkan`); request tanpa header `Origin` (curl/skrip) tetap boleh.
