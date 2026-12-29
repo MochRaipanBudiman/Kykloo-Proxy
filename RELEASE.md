@@ -47,4 +47,10 @@ git add -A && git commit -m "release: v0.2.0 — <isi perubahan>"
 git tag v0.2.0
 ```
 
-`.gitignore` sudah ikut, sehingga file data lokal (key/token/usage) tidak akan ter-commit.
+Sebelum packaging (zip/tag) rilis berikutnya, bersihkan artefak runtime first-run:
+
+```bash
+rm -f settings.json pools.json usage.jsonl *.bak *.bak-* *.corrupt-* *.tmp-*
+```
+
+File ini dibuat ulang otomatis saat first-run, dan `.gitignore` sudah ikut sehingga tidak akan ter-commit.
