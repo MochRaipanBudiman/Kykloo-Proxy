@@ -139,7 +139,7 @@ Setiap agent CLI (OpenCode, Kilo, FreeBuff, Gemini CLI, Claude Code, Codex, Qwen
 
 Autentikasi: `Authorization: Bearer <token>` atau `x-api-key: <token>` (token default & per-CLI ada di `settings.json` / tab **Pakai di CLI**).
 
-`body.model` yang diterima gateway: **nama pool** (merutekan ke model default pool) atau **`<pool>:<modelId>`** untuk model tambahan pada pool multi-model — daftar ID lengkap terlihat di `/v1/models`.
+`body.model` yang diterima gateway: **nama pool** (merutekan ke model default pool) atau **`<pool>:<modelId>`** untuk model tambahan pada pool multi-model — daftar ID lengkap terlihat di `/v1/models` (pool multi-model listing **semua** model dengan bentuk ber-prefix, termasuk `<pool>:<modelId>` untuk model default; pool single-model lama tetap satu entri nama pool).
 
 ```bash
 # daftar model = nama pool
