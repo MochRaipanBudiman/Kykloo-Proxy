@@ -922,6 +922,7 @@ app.get('/api/cli-info', wrap((req, res) => {
   const pools = Object.values(store.read().pools).map(p => ({
     name: p.name,
     model: p.model || p.name,
+    models: poolModels(p).map(m => ({ id: m.id, model: m.model || m.id })),
     baseURL: p.baseURL,
     source: p.source || '',
     type: p.type || 'single',

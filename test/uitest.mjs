@@ -513,6 +513,28 @@ await ev(`document.getElementById('tab-pools').click(); document.querySelector('
 const shotM3 = await send('Page.captureScreenshot', { format: 'png' });
 fs.writeFileSync('/tmp/opencode/iw/ui-mob-drawer.png', Buffer.from(shotM3.result.data, 'base64'));
 
+/* ===== T-UI: pool multi-model (chip model, form model tambahan, edit prefill) ===== */
+await ev(`return fetch('/api/pools', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'multi-ui', baseURL: '${UP}', keys: ['sk-mu-1', 'sk-mu-2'], models: ['gpt-4o', { id: 'claude', model: 'claude-sonnet' }, 'gemini-pro'], source: 'demo' }) }).then(r => r.json()).then(d => d.ok)`);
+await sleep(300);
+check('T-UI: kartu pool multi-model tampil 3 chip model', await ev(`${WAIT}
+  document.querySelector('[data-refresh="pools"]').click();
+  const card = await waitFor(() => document.querySelector('#pools .card[data-pool="multi-ui"]'));
+  return card ? card.querySelectorAll('.model-chips .chip').length : 0;`) === 3);
+check('T-UI: chip berlabel id model (gpt-4o, claude, gemini-pro)', await ev(`return [...document.querySelectorAll('#pools .card[data-pool="multi-ui"] .model-chips .chip')].map(c => c.textContent).join(',')`) === 'gpt-4o,claude,gemini-pro');
+check('T-UI: pool single-model tanpa chip (kompat mundur)', await ev(`return !document.querySelector('#pools .card[data-pool="deepseek-chat"] .model-chips')`));
+check('T-UI: form pool punya seksi model tambahan + tombol', await ev(`return !!document.getElementById('pool-models-add') && !!document.getElementById('pool-models-rows')`));
+check('T-UI: "+ Tambah model" menambah baris, × menghapus baris', await ev(`
+  document.getElementById('pool-models-add').click();
+  const n1 = document.querySelectorAll('#pool-models-rows .model-row').length;
+  document.querySelector('#pool-models-rows .model-row [data-act="remove-model"]').click();
+  const n2 = document.querySelectorAll('#pool-models-rows .model-row').length;
+  return n1 === 1 && n2 === 0;`));
+check('T-UI: edit pool multi-model → textarea models prefill 3 baris', await ev(`${WAIT}
+  const card = document.querySelector('#pools .card[data-pool="multi-ui"]');
+  card.querySelector('[data-act="edit"]').click();
+  const ta = card.querySelector('[data-f="edit-models"]');
+  return ta ? ta.value.split('\\n').filter(s => s.trim()).length : 0;`) === 3);
+
 check('tidak ada error console / exception JS (desktop + mobile)', errors.length === 0, errors.join(' | '));
 console.log('desktop phase runtime errors:', deskErrors.length ? deskErrors : 'none');
 

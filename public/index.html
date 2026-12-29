@@ -142,6 +142,9 @@ textarea{resize:vertical;min-height:120px}
 .model-row input{flex:1;min-width:0}
 .model-row .btn{flex:none}
 .model-select{margin-top:8px}
+.model-rows{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.model-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.model-chips .chip{max-width:100%;overflow-wrap:anywhere}
 .edit-form{margin-top:16px;padding-top:16px;border-top:1px dashed var(--line)}
 .drawer .edit-form{border-top:0;margin-top:0;padding-top:0}
 .add-key-form{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
@@ -583,6 +586,13 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
             </div>
             <select class="model-select" id="pool-model-pick" data-pick="add" aria-label="Pilih model upstream" hidden></select>
             <p class="error" id="err-pool-model" role="alert" hidden></p>
+          </div>
+          <div class="field">
+            <label>Model tambahan <span class="hint">opsional · satu pool boleh lebih dari 1 model</span></label>
+            <div class="model-rows" id="pool-models-rows"></div>
+            <button type="button" class="btn sm ghost" id="pool-models-add" style="margin-top:8px">+ Tambah model</button>
+            <p class="error" id="err-pool-models" role="alert" hidden></p>
+            <p class="hint" style="margin-top:6px">Tiap baris: ID model + Base URL opsional. Semua model memakai API key pool yang sama. Di CLI, model tambahan terlihat sebagai <code>&lt;pool&gt;:&lt;model&gt;</code>.</p>
           </div>
           <div class="field">
             <label for="pool-keys">API keys <span class="hint" id="pool-keys-hint">satu per baris</span></label>
@@ -1441,7 +1451,7 @@ function renderPools(focusId){
       <div class="empty">
         <div class="empty-ico" aria-hidden="true">✧</div>
         <p>Belum ada model pool.</p>
-        <span>Tambahkan nama model, Base URL provider, dan minimal satu API key. Pool = satu model yang dibaca CLI.</span>
+        <span>Tambahkan nama model, Base URL provider, dan minimal satu API key. Pool = satu atau lebih model yang dibaca CLI — satu set API key dipakai bersama.</span>
       </div>`;
     if(focusId) focusEl(focusId);
     return;
@@ -1512,6 +1522,12 @@ function keyStatusChip(k, now){
   }
   return '<span class="chip accent key-status">aktif</span>';
 }
+// Chip model untuk kartu pool multi-model — tampil saat pool punya >1 model.
+function modelsChips(p){
+  const list = (p.models && p.models.length) ? p.models : [{ id: p.model || p.name, model: p.model || p.name }];
+  if(list.length < 2) return '';
+  return `<div class="model-chips" aria-label="Model dalam pool ${esc(p.name)}">${list.map(m => `<span class="chip" title="upstream: ${esc(m.model || m.id)}">${esc(m.id)}</span>`).join('')}</div>`;
+}
 function poolCard(p, i){
   const art = document.createElement('article');
   art.className = 'card in';
@@ -1568,6 +1584,7 @@ function poolCard(p, i){
       <div class="fact"><dt>Base URL</dt><dd class="ellipsis" title="${esc(p.baseURL)}">${esc(p.baseURL || (p.type === 'mix' ? 'per member' : '—'))}</dd></div>
       <div class="fact"><dt>Upstream</dt><dd class="ellipsis" title="${esc(p.model || p.name)}">${esc(p.model || p.name || '—')}</dd></div>
     </div>
+    ${modelsChips(p)}
     ${flowHtml}
     <div class="keys">${keyRows}</div>
     <form class="add-key-form" novalidate hidden autocomplete="off">
@@ -1635,6 +1652,12 @@ function poolCard(p, i){
         <p class="error" id="err-pool-edit-model-${i}" role="alert" hidden></p>
       </div>
       <div class="field">
+        <label for="pool-edit-models-${i}">Models <span class="hint">satu per baris · <code>model-id</code> atau <code>model-id | baseURL</code></span></label>
+        <textarea id="pool-edit-models-${i}" data-f="edit-models" rows="4" spellcheck="false" placeholder="mis. gpt-4o&#10;claude-3-5-sonnet | https://api.anthropic.com/v1"></textarea>
+        <p class="error" id="err-pool-edit-models-${i}" role="alert" hidden></p>
+        <p class="hint" style="margin-top:6px">Baris pertama = model default (juga dibaca dari nama pool). Semua model berbagi API key pool; model tambahan terlihat di CLI sebagai <code>&lt;pool&gt;:&lt;model&gt;</code>.</p>
+      </div>
+      <div class="field">
         <label for="pool-keys-${i}">API keys <span class="hint">satu per baris · status key lama dipertahankan</span></label>
         <textarea id="pool-keys-${i}" data-f="edit-keys" rows="6" spellcheck="false"></textarea>
         <p class="error" id="err-pool-keys-${i}" role="alert" hidden></p>
@@ -1695,6 +1718,11 @@ function poolCard(p, i){
     editBtn.textContent = editForm.hidden ? 'Edit' : 'Tutup';
     if(!editForm.hidden){
       ta.value = keys.map(formatKeyLine).join('\n');
+      const modelsTa = $c('[data-f="edit-models"]');
+      if(modelsTa){
+        const list = (p.models && p.models.length) ? p.models : [{ id: p.model || p.name, baseURL: '' }];
+        modelsTa.value = list.map(m => [m.id, m.baseURL].filter(Boolean).join(' | ')).join('\n');
+      }
       ta.focus();
       art.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
@@ -1850,17 +1878,25 @@ async function savePoolEdit(p, i){
     planner: parseNode($('pool-edit-split-planner-' + i).value),
     merge: parseNode($('pool-edit-split-merge-' + i).value)
   } : null;
+  // Models multi-model: satu per baris "model-id" atau "model-id | baseURL".
+  const modelsLines = $('pool-edit-models-' + i).value.split('\n').map(s => s.trim()).filter(Boolean);
+  const models = modelsLines.map(l => {
+    const parts = l.split('|').map(s => s.trim()).filter(Boolean);
+    return { id: parts[0] || '', model: parts[0] || '', baseURL: parts[1] || '' };
+  });
   const okUrl = validUrl(url), okKeys = keys.length > 0;
+  const okModels = models.length === 0 || (models.every(m => m.id) && new Set(models.map(m => m.id)).size === models.length);
   setError('pool-edit-url-' + i, 'err-pool-edit-url-' + i, !url ? 'Base URL wajib diisi.' : (okUrl ? '' : 'Base URL harus diawali http:// atau https://'));
   setError('pool-keys-' + i, 'err-pool-keys-' + i, okKeys ? '' : 'Minimal satu API key (satu per baris).');
-  if(!okUrl || !okKeys){
-    focusFirstInvalid([!okUrl && 'pool-edit-url-' + i, !okKeys && 'pool-keys-' + i].filter(Boolean));
+  setError('pool-edit-models-' + i, 'err-pool-edit-models-' + i, okModels ? '' : 'Setiap baris model butuh ID, dan id tidak boleh duplikat dalam satu pool.');
+  if(!okUrl || !okKeys || !okModels){
+    focusFirstInvalid([!okUrl && 'pool-edit-url-' + i, !okKeys && 'pool-keys-' + i, !okModels && 'pool-edit-models-' + i].filter(Boolean));
     return;
   }
   try{
     await apiFetch('/api/pools/' + encodeURIComponent(p.name), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ baseURL: url, model, source, type, keys, split: split || undefined })
+      body: JSON.stringify({ baseURL: url, model, models: models.length ? models : undefined, source, type, keys, split: split || undefined })
     });
     toast('Model pool "' + p.name + '" disimpan.', 'ok');
     await loadPools();
@@ -1868,6 +1904,31 @@ async function savePoolEdit(p, i){
     toast('Gagal menyimpan pool: ' + err.message, 'error');
   }
 }
+/* ---------- baris model tambahan (form pool multi-model) ---------- */
+function modelRowHtml(){
+  return `<div class="model-row">
+    <input type="text" data-f="m-id" placeholder="ID model (mis. claude-3-5-sonnet)" autocomplete="off" aria-label="ID model tambahan">
+    <input type="text" data-f="m-url" placeholder="Base URL (opsional)" list="provider-presets" autocomplete="off" aria-label="Base URL model tambahan">
+    <button type="button" class="btn sm ghost" data-act="remove-model" aria-label="Hapus baris model">×</button>
+  </div>`;
+}
+function addModelRow(){
+  const rows = $('pool-models-rows');
+  if(!rows) return;
+  rows.insertAdjacentHTML('beforeend', modelRowHtml());
+  const last = rows.querySelector('.model-row:last-child [data-f="m-id"]');
+  if(last) last.focus();
+}
+function collectExtraModels(){
+  const rows = $('pool-models-rows');
+  if(!rows) return [];
+  return Array.from(rows.querySelectorAll('.model-row')).map(r => {
+    const id = (r.querySelector('[data-f="m-id"]').value || '').trim();
+    const url = (r.querySelector('[data-f="m-url"]').value || '').trim();
+    return { id, model: id, baseURL: url };
+  }).filter(m => m.id || m.baseURL);
+}
+
 async function addPool(e){
   e.preventDefault();
   const name = $('pool-name').value.trim();
@@ -1883,25 +1944,40 @@ async function addPool(e){
     planner: parseNode($('pool-split-planner').value),
     merge: parseNode($('pool-split-merge').value)
   } : null;
-  const okName = !!name, okUrl = validUrl(url), okKeys = keys.length > 0;
+  // Model tambahan: baris dinamis; baris pertama = model default (dari field "Model upstream" atau nama pool).
+  const extras = collectExtraModels();
+  const defaultModelId = model || name;
+  const okExtras = extras.every(m => m.id);
+  const dupModel = (() => {
+    const seen = new Set(defaultModelId ? [defaultModelId] : []);
+    for(const m of extras){
+      if(!m.id || seen.has(m.id)) return m.id || '(kosong)';
+      seen.add(m.id);
+    }
+    return '';
+  })();
+  const models = [{ id: defaultModelId, model: defaultModelId, baseURL: '' }].concat(extras);
+  const okName = !!name, okUrl = validUrl(url), okKeys = keys.length > 0, okModels = okExtras && !dupModel;
   setError('pool-name', 'err-pool-name', okName ? '' : 'Nama model wajib diisi.');
   setError('pool-url', 'err-pool-url', !url ? 'Base URL wajib diisi.' : (okUrl ? '' : 'Base URL harus diawali http:// atau https://'));
   setError('pool-keys', 'err-pool-keys', okKeys ? '' : 'Tambahkan minimal satu API key (satu per baris).');
-  if(!okName || !okUrl || !okKeys){
-    focusFirstInvalid([!okName && 'pool-name', !okUrl && 'pool-url', !okKeys && 'pool-keys'].filter(Boolean));
+  setError('pool-models-rows', 'err-pool-models', !okExtras ? 'ID model tambahan wajib diisi pada setiap baris.' : (dupModel ? 'Model id duplikat: ' + dupModel : ''));
+  if(!okName || !okUrl || !okKeys || !okModels){
+    focusFirstInvalid([!okName && 'pool-name', !okUrl && 'pool-url', !okKeys && 'pool-keys', !okModels && 'pool-models-rows'].filter(Boolean));
     return;
   }
   try{
     await apiFetch('/api/pools', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, baseURL: url, model: model || name, source, type, keys, split: split || undefined })
+      body: JSON.stringify({ name, baseURL: url, model: defaultModelId, models, source, type, keys, split: split || undefined })
     });
-    toast('Model pool "' + name + '" ditambahkan (' + keys.length + ' kunci).', 'ok');
+    toast('Model pool "' + name + '" ditambahkan (' + keys.length + ' kunci' + (models.length > 1 ? ', ' + models.length + ' model' : '') + ').', 'ok');
     $('pool-form').reset();
+    $('pool-models-rows').innerHTML = '';
     $('pool-split-cfg').hidden = true;
     $('pool-model-pick').hidden = true;
     $('pool-model-pick').innerHTML = '';
-    clearErrors([['pool-name', 'err-pool-name'], ['pool-url', 'err-pool-url'], ['pool-model', 'err-pool-model'], ['pool-keys', 'err-pool-keys']]);
+    clearErrors([['pool-name', 'err-pool-name'], ['pool-url', 'err-pool-url'], ['pool-model', 'err-pool-model'], ['pool-keys', 'err-pool-keys'], ['pool-models-rows', 'err-pool-models']]);
     closeDrawer(false);
     await loadPools('pool-h-0');
   }catch(err){
@@ -1943,7 +2019,12 @@ function buildJsonSnippet(){
   const endpoint = cli ? cli.endpoint : (location.origin + '/v1');
   const token = tokenForTarget(state.jsonTarget);
   const models = {};
-  (cli && cli.pools ? cli.pools : []).forEach(p => { models[p.name] = { name: p.name }; });
+  // Pool multi-model: nama pool (model default) + "<pool>:<modelId>" untuk model tambahan.
+  (cli && cli.pools ? cli.pools : []).forEach(p => {
+    models[p.name] = { name: p.name };
+    const list = (p.models && p.models.length) ? p.models : [{ id: p.model || p.name, model: p.model || p.name }];
+    list.slice(1).forEach(m => { models[p.name + ':' + m.id] = { name: m.model || m.id }; });
+  });
   const schema = state.jsonTarget === 'opencode' ? 'https://opencode.ai/config.json' : 'https://app.kilo.ai/config.json';
   return JSON.stringify({
     $schema: schema,
@@ -2835,6 +2916,11 @@ function syncPoolTypeHint(){
   apply();
 }
 $('pool-form').addEventListener('submit', addPool);
+$('pool-models-add').addEventListener('click', addModelRow);
+$('pool-models-rows').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-act="remove-model"]');
+  if(btn) btn.closest('.model-row').remove();
+});
 syncPoolTypeHint();
 $('prov-key-see').addEventListener('click', () => toggleInputType('prov-key', 'prov-key-see'));
 
