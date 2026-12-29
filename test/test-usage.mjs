@@ -48,6 +48,12 @@ const bmGpt = st.byModel.find(b => b.pool === 'p1' && b.model === 'gpt-4o');
 const bmCl = st.byModel.find(b => b.pool === 'p1' && b.model === 'claude');
 check('byModel: agregat per pool+model (requests/tokens/lastUsedAt)', bmGpt && bmGpt.requests === 1 && bmGpt.total_tokens === 6 && bmCl && bmCl.requests === 1 && bmCl.total_tokens === 9 && bmGpt.lastUsedAt > 0, JSON.stringify(st.byModel.filter(b => b.pool === 'p1')));
 check('byModel: event tanpa model dikelompokkan "(tanpa model)"', st.byModel.some(b => b.pool === 'p1' && b.model === '(tanpa model)'), JSON.stringify(st.byModel.map(b => b.pool + '::' + b.model)));
+// m1: byModel memakai modelId (id entri pool) bila ada; event lama tanpa modelId → fallback model
+const u2 = createUsage({ filePath: path.join(SB, 'bymodel-id.jsonl') });
+u2.record({ pool: 'P', model: 'gpt-4o-mini', modelId: 'fast', ok: true, status: 200, prompt_tokens: 2, completion_tokens: 1, total_tokens: 3, latencyMs: 5, ttftMs: 2, source: 'upstream', stream: false, failovers: 0, cooling: 0, error: '' });
+u2.record({ pool: 'P', model: 'gpt-4o', ok: true, status: 200, prompt_tokens: 2, completion_tokens: 1, total_tokens: 3, latencyMs: 5, ttftMs: 2, source: 'upstream', stream: false, failovers: 0, cooling: 0, error: '' });
+const bm2 = u2.stats({ range: 'today' }).byModel;
+check('byModel: kunci = modelId bila ada, fallback nama model (event lama)', bm2.some(b => b.pool === 'P' && b.model === 'fast') && bm2.some(b => b.pool === 'P' && b.model === 'gpt-4o'), JSON.stringify(bm2.map(b => b.pool + '::' + b.model)));
 
 // ---------- rotasi .1 (bounded) ----------
 const rotFile = path.join(SB, 'rot.jsonl');

@@ -773,7 +773,7 @@ check('T26 POST pool models[]: ternormalisasi + model = cermin models[0]', r.sta
 
 r = await api('/v1/models', 'GET', undefined, newToken);
 const mmIds = (r.data.data || []).filter(m => m.id.startsWith('multi-a')).map(m => m.id + '=' + m.upstream_model);
-check('T26 /v1/models: entri nama pool + <pool>:<modelId> per model', mmIds.join(' ') === 'multi-a=gpt-4o multi-a:claude=claude-sonnet multi-a:gemini-pro=gemini-pro', mmIds.join(' '));
+check('T26 /v1/models: entri nama pool + <pool>:<modelId> SEMUA model (multi-model)', mmIds.join(' ') === 'multi-a=gpt-4o multi-a:gpt-4o=gpt-4o multi-a:claude=claude-sonnet multi-a:gemini-pro=gemini-pro', mmIds.join(' '));
 
 received.length = 0;
 let c = await chat('multi-a', newToken);
@@ -782,10 +782,17 @@ c = await chat('multi-a:claude', newToken);
 check('T26 chat <pool>:<id> → model entri itu (claude-sonnet)', c.status === 200 && received[received.length - 1].model === 'claude-sonnet', JSON.stringify(received[received.length - 1] || null));
 c = await chat('multi-a:gemini-pro', newToken);
 check('T26 chat model lain → gemini-pro', c.status === 200 && received[received.length - 1].model === 'gemini-pro', JSON.stringify(received[received.length - 1] || null));
+c = await chat('multi-a:gpt-4o', newToken);
+check('T26 chat <pool>:<models[0].id> → 200 + upstream gpt-4o (bentuk default ber-prefix)', c.status === 200 && received[received.length - 1].model === 'gpt-4o', JSON.stringify(received[received.length - 1] || null));
 
 const mmUsageLines = fs.readFileSync(USAGE, 'utf8').trim().split('\n').map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 const mmUsage = mmUsageLines.filter(u => u.pool === 'multi-a').map(u => u.model);
 check('T26 usage.jsonl: pool=multi-a, model per entri (bahan byModel)', mmUsage.includes('gpt-4o') && mmUsage.includes('claude-sonnet') && mmUsage.includes('gemini-pro'), mmUsage.join(','));
+const mmModelIds = mmUsageLines.filter(u => u.pool === 'multi-a').map(u => u.modelId);
+check('T26 usage.jsonl: modelId = id entri pool (gpt-4o/claude/gemini-pro)', mmModelIds.includes('gpt-4o') && mmModelIds.includes('claude') && mmModelIds.includes('gemini-pro'), mmModelIds.join(','));
+r = await api('/api/stats?range=today');
+const bmMM = (r.data.byModel || []).filter(b => b.pool === 'multi-a').map(b => b.model);
+check('T26 /api/stats byModel: kunci = id entri (claude, bukan claude-sonnet)', bmMM.includes('gpt-4o') && bmMM.includes('claude') && bmMM.includes('gemini-pro'), bmMM.join(','));
 
 r = await api('/api/pools/multi-a/models', 'POST', { model: 'llama-3' });
 const keysBefore = readPools().pools['multi-a'].keys.map(k => k.value).join(',');

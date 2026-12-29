@@ -2886,7 +2886,9 @@ function renderPoolConnections(){
   const stats = state.stats || {};
   const byModel = Array.isArray(stats.byModel) ? stats.byModel : [];
   const now = Date.now();
-  const statFor = (poolName, modelId) => byModel.find(b => b.pool === poolName && b.model === modelId) || null;
+  // Cocokkan stat byModel terhadap entri model pool: kunci byModel = id entri (modelId event
+  // baru) atau nama model upstream (event lama) — garis tetap menyala saat id ≠ model upstream.
+  const statFor = (poolName, m) => byModel.find(b => b.pool === poolName && (b.model === m.id || b.model === m.model)) || null;
   const isActive = (s) => !!(s && s.lastUsedAt && (now - s.lastUsedAt) <= CONN_ACTIVE_MS);
 
   // Pilihan default: pool yang modelnya paling baru dipakai; fallback pool pertama.
@@ -2901,7 +2903,7 @@ function renderPoolConnections(){
   const sel = pools.find(p => p.name === state.connPool) || pools[0];
   const models = (sel.models && sel.models.length) ? sel.models : [{ id: sel.model || sel.name, model: sel.model || sel.name, baseURL: '' }];
   const brand = providerBrand(sel.baseURL, sel.source);
-  const activeCount = models.filter(m => isActive(statFor(sel.name, m.id))).length;
+  const activeCount = models.filter(m => isActive(statFor(sel.name, m))).length;
 
   chipsEl.innerHTML = pools.map(p => {
     const n = (p.models && p.models.length) || 1;
@@ -2921,7 +2923,7 @@ function renderPoolConnections(){
   // Garis connection dulu (di bawah node).
   models.forEach((m, i) => {
     const cy = top + i * rowH + rowH / 2;
-    const s = statFor(sel.name, m.id);
+    const s = statFor(sel.name, m);
     const active = isActive(s);
     const used = !!(s && s.requests);
     const stroke = active ? 'var(--cyan)' : (used ? 'var(--line-2)' : 'var(--line)');
@@ -2943,7 +2945,7 @@ function renderPoolConnections(){
   // Node model.
   models.forEach((m, i) => {
     const cy = top + i * rowH + rowH / 2;
-    const s = statFor(sel.name, m.id);
+    const s = statFor(sel.name, m);
     const active = isActive(s);
     const mb = providerBrand(m.baseURL || sel.baseURL, m.source || sel.source);
     const stroke = active ? 'var(--cyan)' : 'var(--line)';
