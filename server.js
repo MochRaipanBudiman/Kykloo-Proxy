@@ -11,6 +11,7 @@ const { createPoolStore, normalizeKey, normalizePool, normalizeSplit, normalizeM
 const { createSettings, isValidClientId } = require('./lib/settings');
 const { createGateway, normalizeEndpoint } = require('./lib/gateway');
 const { createUsage } = require('./lib/usage');
+const openapi = require('./lib/openapi');
 const { loadConfig } = require('./lib/config');
 const { createLogger } = require('./lib/log');
 const { createRateLimiter } = require('./lib/ratelimit');
@@ -73,7 +74,7 @@ app.use('/v1', gateLimiter.middleware);
 // Password MELINDUNGI dashboard + /api manajemen saja; token gateway /v1 tidak berubah.
 // Belum dikonfigurasi (install pertama) → semua lewat (UI menagih password via gate);
 // sudah dikonfigurasi → dashboard + /api butuh sesi login yang sah.
-const AUTH_FREE_PATHS = ['/health', '/metrics', '/login', '/api/auth/status', '/api/auth/setup', '/api/auth/login', '/api/auth/logout'];
+const AUTH_FREE_PATHS = ['/health', '/metrics', '/openapi.json', '/login', '/api/auth/status', '/api/auth/setup', '/api/auth/login', '/api/auth/logout'];
 app.use((req, res, next) => {
   const p = req.path;
   if (p.startsWith('/v1') || AUTH_FREE_PATHS.includes(p)) return next();
@@ -276,6 +277,11 @@ app.get('/health', (req, res) => {
 
 // /metrics: format Prometheus text — mudah di-scrape Grafana/Prometheus.
 app.get('/metrics', require('./lib/metrics').createMetricsHandler({ store, usage, version: APP_VERSION }));
+
+// OpenAPI specification (dokumen mesin-baca untuk semua endpoint /api dan /v1).
+app.get('/openapi.json', (req, res) => {
+  res.type('application/json').send(JSON.stringify(openapi, null, 2));
+});
 
 /* ---------------- path & config helpers ---------------- */
 function resolveTarget(target) {

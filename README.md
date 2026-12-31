@@ -1,6 +1,6 @@
 # Kyklóo
 
-Dashboard lokal + gateway OpenAI-compatible untuk mengelola banyak API key per model, lengkap dengan deteksi CLI/AI agent terpasang, token akses per CLI, dan monitoring pemakaian token. (Versi `0.5.1`.)
+Dashboard lokal + gateway OpenAI-compatible untuk mengelola banyak API key per model, lengkap dengan deteksi CLI/AI agent terpasang, token akses per CLI, dan monitoring pemakaian token. (Versi `0.5.2`.)
 
 Satu proses Express (`server.js`, port `3000`) melayani tiga hal sekaligus:
 

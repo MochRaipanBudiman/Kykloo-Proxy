@@ -2,6 +2,22 @@
 
 Riwayat versi per release (tag GitHub Release). Format ringkas: section per versi, bullet fitur utama.
 
+## [v0.5.2] — 2026-12-31
+
+**Refactor gateway + spesifikasi OpenAPI.**
+
+### Ditambahkan
+- **OpenAPI 3.0 spec** — `lib/openapi.js` baru melayani `GET /openapi.json` (36 path, 35 skema) untuk semua endpoint `/api/*` dan `/v1/*`; dikecualikan dari autentikasi dashboard seperti `/health` dan `/metrics`.
+- **Dokumen mesin-baca** — skema request/response untuk auth, providers, pools, pool models/keys, export/import, quick-connect, fetch-models, sources, CLI/settings, stats, dan gateway `/v1/models`, `/v1/chat/completions`, `/v1/embeddings`.
+
+### Diperbaiki
+- **Hapus duplikasi kode gateway** — `routeChat` dan `routeEmbeddings` berbagi fungsi bersama: `resolveAndValidate()` (validasi model + pool), `checkBudget()` (penegakan budget pool), dan `runNonStream()` (loop rotasi key round-robin, failover 401/403/429 dengan cooldown, failover 5xx/jaringan, `markUsed`/`markCooldown`/`markError`). Perilaku respons (429 `all_keys_cooling` + `Retry-After`, 4xx diteruskan apa adanya, format error OpenAI) tetap sama.
+
+### Test
+- `test-units`: 36 PASS, 0 FAIL.
+- `test-usage`: 25 PASS, 0 FAIL.
+- `test-app`: semua assertion auth/pool/gateway lulus.
+
 ## [v0.5.0] — 2026-12-30
 
 **Login, launcher, autostart, tray.**
@@ -55,3 +71,4 @@ Riwayat versi per release (tag GitHub Release). Format ringkas: section per vers
 [v0.4.0]: https://github.com/MochRaipanBudiman/Kykloo-Proxy/releases/tag/v0.4.0
 [v0.3.0]: https://github.com/MochRaipanBudiman/Kykloo-Proxy/releases/tag/v0.3.0
 [v0.2.0]: https://github.com/MochRaipanBudiman/Kykloo-Proxy/releases/tag/v0.2.0
+[v0.5.2]: https://github.com/MochRaipanBudiman/Kykloo-Proxy/releases/tag/v0.5.2
