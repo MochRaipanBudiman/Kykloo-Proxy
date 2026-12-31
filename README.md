@@ -1,6 +1,6 @@
 # Kyklóo
 
-Dashboard lokal + gateway OpenAI-compatible untuk mengelola banyak API key per model, lengkap dengan deteksi CLI/AI agent terpasang, token akses per CLI, dan monitoring pemakaian token. (Versi `0.5.0`.)
+Dashboard lokal + gateway OpenAI-compatible untuk mengelola banyak API key per model, lengkap dengan deteksi CLI/AI agent terpasang, token akses per CLI, dan monitoring pemakaian token. (Versi `0.5.1`.)
 
 Satu proses Express (`server.js`, port `3000`) melayani tiga hal sekaligus:
 
@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/MochRaipanBudiman/Kykloo-Proxy/main
 
 ```bash
 npm install -g github:MochRaipanBudiman/Kykloo-Proxy         # terbaru dari branch main
-npm install -g github:MochRaipanBudiman/Kykloo-Proxy#v0.5.0  # pin ke release
+npm install -g github:MochRaipanBudiman/Kykloo-Proxy#v0.5.1  # pin ke release
 kykloo   # menu interaktif: Dashboard / Terminal / Settings / Reset password
 ```
 
