@@ -33,7 +33,8 @@ const config = loadConfig();
 const log = createLogger({ format: config.logFormat });
 const APP_VERSION = require('./package.json').version;
 
-const PORT = config.port;
+// PORT bisa berubah saat fallback port otomatis (lihat server.listen di bawah).
+let PORT = config.port;
 const HOST = config.host;
 const POOLS_PATH = process.env.POOLS_PATH ? path.resolve(process.env.POOLS_PATH) : path.join(__dirname, 'pools.json');
 const SETTINGS_PATH = process.env.SETTINGS_PATH ? path.resolve(process.env.SETTINGS_PATH) : path.join(__dirname, 'settings.json');
@@ -1647,14 +1648,32 @@ if (useTls) {
 } else {
   server = http.createServer(app);
 }
-server.listen(PORT, HOST, onListen);
+// Port fallback otomatis: bila port utama sibuk (EADDRINUSE), coba port berikutnya
+// (+1, +2, …) sampai ketemu yang bebas. Port aktif dicatat ke PORT/config.port
+// supaya semua URL (endpoint gateway, dashboard, snippet CLI) memakai port yang benar.
+const MAX_PORT_ATTEMPTS = 20;
+let portAttempts = 0;
+// onListen dipasang sekali (once) agar tidak menumpuk saat retry listen() karena fallback port.
+server.once('listening', onListen);
 server.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
-    log.error('port in use', { port: PORT, hint: `PORT=${PORT + 1} npm start` });
+    portAttempts += 1;
+    if (portAttempts >= MAX_PORT_ATTEMPTS) {
+      log.error('port in use — port cadangan habis', { requested: config.port, attempts: portAttempts });
+      process.exit(1);
+      return;
+    }
+    const nextPort = PORT + 1;
+    log.warn('port utama sibuk — pindah ke port cadangan', { from: PORT, to: nextPort });
+    PORT = nextPort;
+    config.port = nextPort;
+    server.listen(PORT, HOST);
+  } else {
+    log.error('server error', { message: String(err && err.message || err) });
     process.exit(1);
   }
-  throw err;
 });
+server.listen(PORT, HOST);
 
 // Graceful shutdown: berhenti menerima koneksi baru, tunggu yang berjalan
 // selesai, lalu exit. Force-exit setelah 10s bila ada koneksi menggantung

@@ -385,6 +385,23 @@ async function waitForServer(port, host, timeoutMs = 15000) {
   return false;
 }
 
+// waitForReadyPort — tunggu server siap dan kembalikan port AKTIF.
+// Bila server fallback ke port lain (port utama sibuk), port terdeteksi dari PID file.
+async function waitForReadyPort(preferredPort, host, timeoutMs = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const h = await healthCheck(preferredPort, host);
+    if (h.ok) return preferredPort;
+    const pidInfo = readPidInfo();
+    if (pidInfo && pidInfo.port && pidInfo.port !== preferredPort) {
+      const h2 = await healthCheck(pidInfo.port, host);
+      if (h2.ok) return pidInfo.port;
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return 0;
+}
+
 function serverEnv(port, opts = {}) {
   const env = Object.assign({}, process.env);
   if (port) env.PORT = String(port);
@@ -439,23 +456,28 @@ function openBrowser(url) {
 /* ---------- aksi ---------- */
 
 async function actionDashboard(opts = {}) {
-  const port = opts.port || null;
+  const preferredPort = opts.port || Number(process.env.PORT) || DEFAULT_PORT;
   const host = process.env.HOST || '127.0.0.1';
-  const url = 'http://' + (host === '0.0.0.0' ? '127.0.0.1' : host) + ':' + (port || Number(process.env.PORT) || DEFAULT_PORT);
-  const running = await healthCheck(port || Number(process.env.PORT) || DEFAULT_PORT, host);
+  const shownHost = (host === '0.0.0.0' || host === '::') ? '127.0.0.1' : host;
+  const running = await healthCheck(preferredPort, host);
   let child = null;
+  let activePort = preferredPort;
   if (!running.ok) {
     const logFile = path.join(ROOT, 'kykloo.log');
     console.log('Menjalankan server Kyklóo (background, log: kykloo.log)…');
-    child = startServerBackground(port, logFile, opts);
-    const ready = await waitForServer(port || Number(process.env.PORT) || DEFAULT_PORT, host);
-    if (!ready) {
+    child = startServerBackground(preferredPort, logFile, opts);
+    activePort = await waitForReadyPort(preferredPort, host);
+    if (!activePort) {
       console.error('Server gagal start dalam 15s — cek ' + logFile);
-      return { ok: false, url };
+      return { ok: false, url: 'http://' + shownHost + ':' + preferredPort };
+    }
+    if (activePort !== preferredPort) {
+      console.log('Port ' + preferredPort + ' sibuk — server memakai port cadangan ' + activePort + '.');
     }
   } else {
     console.log('Server Kyklóo sudah jalan.');
   }
+  const url = 'http://' + shownHost + ':' + activePort;
   if (opts.browser !== false) {
     openBrowser(url);
     console.log('Membuka dashboard: ' + url);
@@ -670,7 +692,7 @@ if (require.main === module) {
 }
 
 module.exports = {
-  parseArgs, updateEnvFile, resetPassword, healthCheck, waitForServer,
+  parseArgs, updateEnvFile, resetPassword, healthCheck, waitForServer, waitForReadyPort,
   openBrowser, startServerBackground, startServerForeground,
   pidFilePath, readPidInfo, checkForUpdateCli, applyCliUpdate, actionUpdate,
   announceUpdateOneLine, formatReleaseNotice, protectedPathsFor,

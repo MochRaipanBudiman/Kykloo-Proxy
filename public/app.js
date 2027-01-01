@@ -942,9 +942,14 @@ function budgetChip(p){
   const cur = String(b.currency || 'USD');
   return `<span class="chip accent" title="Budget pool ${esc(cur)} per ${esc(b.period)}">budget ${cur === 'USD' ? '$' : esc(cur + ' ')}${Number(b.limit)}${per}</span>`;
 }
+// Status expand/minimize per pool — in-memory (reset setiap buka dashboard),
+// jadi tetap bertahan saat renderPools ulang karena polling/perubahan data.
+const poolExpanded = Object.create(null);
+
 function poolCard(p, i){
   const art = document.createElement('article');
-  art.className = 'card in';
+  const expanded = !!poolExpanded[p.name];
+  art.className = 'card in pool-card' + (expanded ? ' expanded' : ' collapsed');
   art.style.setProperty('--i', i);
   art.dataset.pool = p.name;
   const keys = p.keys || [];
@@ -992,7 +997,9 @@ function poolCard(p, i){
         <h3 class="card-title mono" id="pool-h-${i}" tabindex="-1">${esc(p.name)}</h3>
       </div>
       <span class="chip ${active === keys.length && keys.length ? '' : 'warn'}">${active}/${keys.length} key aktif</span>
+      <button type="button" class="pool-toggle" data-act="toggle" aria-expanded="${expanded}" aria-controls="pool-detail-${i}" aria-label="${expanded ? 'Sembunyikan detail pool' : 'Tampilkan detail pool'}" title="${expanded ? 'Sembunyikan detail' : 'Tampilkan detail'}"><span class="pool-toggle-ico" aria-hidden="true">${expanded ? '▾' : '▸'}</span><span class="pool-toggle-label">${expanded ? 'Sembunyikan' : 'Detail'}</span></button>
     </div>
+    <div class="pool-detail" id="pool-detail-${i}">
     <div class="facts">
       <div class="fact"><dt>Sumber</dt><dd>${esc(p.source || '—')}</dd></div>
       <div class="fact"><dt>Base URL</dt><dd class="ellipsis" title="${esc(p.baseURL)}">${esc(p.baseURL || (p.type === 'mix' ? 'per member' : '—'))}</dd></div>
@@ -1001,6 +1008,7 @@ function poolCard(p, i){
     ${modelsChips(p)}${budgetChip(p) ? `<div class="model-chips">${budgetChip(p)}</div>` : ''}
     ${flowHtml}
     <div class="keys">${keyRows}</div>
+    </div>
     <form class="add-key-form" novalidate hidden autocomplete="off">
       <div class="key-wrap">
         <input type="password" data-f="new-key" placeholder="API key baru…" autocomplete="off" aria-label="API key baru untuk ${esc(p.name)}">
@@ -1100,6 +1108,25 @@ function poolCard(p, i){
   const addBtn = $c('[data-act="add-key"]');
   const ta = $c('[data-f="edit-keys"]');
   const newKeyInput = $c('[data-f="new-key"]');
+
+  // Toggle minimize ↔ fullsize: klik header kartu atau tombol expand.
+  const applyExpanded = (exp) => {
+    poolExpanded[p.name] = exp;
+    art.classList.toggle('collapsed', !exp);
+    art.classList.toggle('expanded', exp);
+    const tg = $c('[data-act="toggle"]');
+    if(tg){
+      tg.setAttribute('aria-expanded', String(exp));
+      tg.setAttribute('aria-label', exp ? 'Sembunyikan detail pool' : 'Tampilkan detail pool');
+      tg.title = exp ? 'Sembunyikan detail' : 'Tampilkan detail';
+      const ico = tg.querySelector('.pool-toggle-ico');
+      if(ico) ico.textContent = exp ? '▾' : '▸';
+      const lbl = tg.querySelector('.pool-toggle-label');
+      if(lbl) lbl.textContent = exp ? 'Sembunyikan' : 'Detail';
+    }
+  };
+  const head = $c('.card-head');
+  if(head) head.addEventListener('click', () => applyExpanded(art.classList.contains('collapsed')));
 
   $c('[data-act="add-key"]').addEventListener('click', () => {
     addForm.hidden = !addForm.hidden;
@@ -2473,12 +2500,17 @@ function renderPoolConnections(){
     if(Number(e.time) && now - Number(e.time) <= CONN_ACTIVE_MS) cs.active = true;
     if(!e.ok || Number(e.failovers) > 0) cs.error = true;
   }
-  // Daftar client: yang punya statistik dulu, lalu client dikenal (maks 5 node).
+  // Hanya tampilkan CLI yang tersambung (target) atau benar-benar dipakai.
+  // Padding CLI dikenal (claude/cursor/default, dll.) dihapus agar tidak otomatis muncul.
+  const cliTargets = (state.cli && state.cli.targets) || {};
   const clientIds = [];
-  for(const c of byClient){ if(c && c.client && !clientIds.includes(c.client)) clientIds.push(c.client); }
-  for(const known of ['opencode', 'kilo', 'claude-code', 'cursor', 'default']){
-    if(clientIds.length >= 5) break;
-    if(!clientIds.includes(known)) clientIds.push(known);
+  // 1) CLI target yang tersambung (mis. kilo/opencode dengan connected=true).
+  for(const id of CLI_TARGET_IDS){
+    if(cliTargets[id] && cliTargets[id].connected && !clientIds.includes(id)) clientIds.push(id);
+  }
+  // 2) CLI yang punya riwayat pemakaian nyata (dari byClient).
+  for(const c of byClient){
+    if(c && c.client && !clientIds.includes(c.client)) clientIds.push(c.client);
   }
   const clients = clientIds.slice(0, 5).map(id => {
     const stat = byClient.find(c => c.client === id) || null;

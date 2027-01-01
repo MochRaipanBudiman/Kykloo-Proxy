@@ -106,6 +106,17 @@ body{display:grid;grid-template-columns:var(--sidebar-w) minmax(0,1fr);min-heigh
 .card-id{display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap}
 .card-title{font-size:17px;font-weight:600;letter-spacing:-.2px;line-height:1.25;overflow-wrap:anywhere}
 .card-title.mono{font-family:var(--mono);font-size:15px}
+
+/* ==================== POOL MINIMIZE / FULLSIZE ==================== */
+.pool-card .card-head{cursor:pointer}
+.pool-toggle{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel2);color:var(--muted);border-radius:8px;padding:4px 10px;font-family:var(--mono);font-size:11px;cursor:pointer;transition:border-color .15s,color .15s,background .15s;flex:none}
+.pool-toggle:hover{border-color:var(--line-2);color:var(--text);background:var(--bg)}
+.pool-toggle:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.pool-toggle-ico{font-size:12px;line-height:1}
+.pool-card.collapsed .pool-detail{display:none}
+.pool-card.collapsed .card-head{margin-bottom:0}
+.pool-card.expanded .card-head{margin-bottom:13px}
+.pool-card.collapsed{padding-bottom:16px}
 .chip{font-family:var(--mono);font-size:11px;padding:3px 8px;border-radius:6px;border:1px solid var(--line);color:var(--muted);background:var(--bg);white-space:nowrap;line-height:1.5;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .chip.accent{color:var(--cyan);border-color:rgba(57,255,204,.35);background:var(--cyan-soft)}
 .chip.warn{color:var(--amber);border-color:rgba(255,200,87,.35);background:rgba(255,200,87,.08)}

@@ -1,0 +1,34 @@
+name: Kyklóo Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+      - run: npm test
+        env:
+          NODE_ENV: test
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: 'Kyklóo Proxy v${{ github.ref_name }}'
+          files: |
+            CHANGELOG.md
+            README.md
+            lib/update.js
+            public/app.js
+            public/styles.css
