@@ -6,6 +6,40 @@ Dashboard lokal + gateway OpenAI-compatible untuk mengelola banyak API key per m
 
 Gateway memutar API key secara round-robin per pool, dengan cooldown dan failover otomatis saat error/limit (401/402/403/408/429/5xx/network/timeout) tanpa jeda antar-percobaan. Cocok dipasang di satu mesin lalu dihubungkan ke Kilo CLI, OpenCode, atau agent lain yang mendukung `OPENAI_BASE_URL`.
 
+## Tampilan Dashboard
+
+Begini tampilan dashboard Kyklóo Proxy — semua tab utama, tanpa perlu install dulu:
+
+### Models & Keys
+
+Kelola provider, pool model, dan API key; lihat endpoint gateway langsung di atas.
+
+![Models & Keys](docs/screenshots/dashboard-models-keys.png)
+
+### Pakai di CLI
+
+Hubungkan Kyklóo ke Kilo CLI / OpenCode dengan satu klik, plus token akses per CLI.
+
+![Pakai di CLI](docs/screenshots/dashboard-cli.png)
+
+### Usage / Analytics
+
+Monitoring token, latensi, failover, biaya estimasi, dan aktivitas terbaru per CLI.
+
+![Usage / Analytics](docs/screenshots/dashboard-monitor.png)
+
+### Playground
+
+Uji chat completion langsung dari dashboard tanpa keluar dari browser.
+
+![Playground](docs/screenshots/dashboard-playground.png)
+
+### Settings
+
+Konfigurasi server, password, pembaruan aplikasi, dan rollback.
+
+![Settings](docs/screenshots/dashboard-settings.png)
+
 ## Install
 
 Pakai installer sesuai platform. Cukup Node.js 18+.
@@ -45,12 +79,16 @@ Selama server berjalan, ikon **Kyklóo** muncul di system tray/taskbar (Linux & 
 | `kykloo` | Menu interaktif: Dashboard / Terminal / Settings / Reset password |
 | `kykloo --dashboard` | Jalankan server background + buka browser |
 | `kykloo --server` | Server di foreground (log di terminal) |
-| `kykloo update` | Cek & pasang update terbaru dari GitHub Releases |
+| `kykloo update` | Cek & pasang update terbaru dari GitHub Releases (backup otomatis sebelum update) |
+| `kykloo rollback` | Pulihkan versi & data user dari backup update sebelumnya |
+| `kykloo rollback --list` | Lihat daftar backup update yang tersedia |
 | `kykloo --reset-password` | Hapus password dashboard |
 
 ### Update aplikasi
 
-Saat rilis baru tersedia di GitHub, dashboard menampilkan banner **Pembaruan tersedia**. Klik **Update** untuk mengunduh dan memasang rilis langsung dari dashboard — server restart otomatis dan dashboard memuat ulang ke versi baru. Data konfigurasi Anda (`pools.json`, `settings.json`, `usage.jsonl`, `.env`) selalu dilindungi dan tidak ditimpa saat update.
+Saat rilis baru tersedia di GitHub, dashboard menampilkan banner **Pembaruan tersedia**. Klik **Update** untuk mengunduh dan memasang rilis langsung dari dashboard — server restart otomatis dan dashboard memuat ulang ke versi baru.
+
+Sebelum file baru dipasang, Kyklóo otomatis membuat backup persisten berisi data user (`pools.json` termasuk API key, `settings.json`, `usage.jsonl`, `.env`, file backup) dan kode versi lama. Data konfigurasi selalu dilindungi dan tidak ditimpa saat update. Jika update bermasalah, buka **Settings → Pembaruan Aplikasi → Rollback** atau jalankan `kykloo rollback` untuk kembali ke versi sebelumnya beserta data user dari backup. Backup disimpan di `~/.local/share/kykloo-backup/updates` (bisa diubah lewat `KYKLOO_UPDATE_BACKUP_DIR`).
 
 ## 3 Langkah Pakai
 
