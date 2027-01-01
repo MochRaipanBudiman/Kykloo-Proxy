@@ -45,6 +45,12 @@ const upstream = http.createServer((req, res) => {
     let parsed = {};
     try { parsed = JSON.parse(body); } catch {}
     received.push({ key, model: parsed.model, stream: !!parsed.stream, t: Date.now(), body: parsed });
+    if (key === 'badkey' || key === 'key401') { res.writeHead(401, { 'content-type': 'application/json' }); return res.end('{"error":"bad key"}'); }
+    if (key === 'key402') { res.writeHead(402, { 'content-type': 'application/json' }); return res.end('{"error":"kuota habis"}'); }
+    if (key === 'key402ra') { res.writeHead(402, { 'content-type': 'application/json', 'retry-after': '9' }); return res.end('{"error":"kuota habis"}'); }
+    if (key === 'key408') { res.writeHead(408, { 'content-type': 'application/json' }); return res.end('{"error":"request timeout"}'); }
+    // upstream menggantung tanpa header → gateway harus abort pada ATTEMPT_TIMEOUT_MS lalu failover.
+    if (key === 'keySlow') { return; }
     if (key === 'keyFail') { res.writeHead(403, { 'content-type': 'application/json' }); return res.end('{"error":"forbidden"}'); }
     if (key === 'keyRate') { res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '5' }); return res.end('{"error":"rate limited"}'); }
     if (key === 'key500') { res.writeHead(500, { 'content-type': 'application/json' }); return res.end('{"error":"boom"}'); }
@@ -109,11 +115,13 @@ await new Promise(r => upstream.listen(UP_PORT, '127.0.0.1', r));
 
 // upstream kedua: prove per-key baseURL pool "mix" benar-benar dipakai gateway.
 const UP2_PORT = 4102;
+const received2 = [];
 const upstream2 = http.createServer((req, res) => {
   let body = '';
   req.on('data', c => body += c);
   req.on('end', () => {
     let parsed = {}; try { parsed = JSON.parse(body); } catch {}
+    received2.push({ key: (req.headers.authorization || '').replace('Bearer ', ''), model: parsed.model });
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({
       id: 'cmpl-up2', object: 'chat.completion', model: parsed.model || 'up2',
@@ -154,6 +162,10 @@ const app = spawn(process.execPath, ['server.js'], {
     POOLS_PATH: POOLS,
     SETTINGS_PATH: SETTINGS,
     USAGE_PATH: USAGE,
+    // Jangan memicu tray desktop nyata selama suite test.
+    KYKLOO_NO_TRAY: '1',
+    // Timeout per-attempt pendek supaya skenario upstream menggantung cepat diuji.
+    ATTEMPT_TIMEOUT_MS: '800',
     // key-health diuji terpisah di test-prod (instance H) supaya round berkala
     // tidak mengacaukan asersi cooldown di suite ini.
     KEY_HEALTH_ENABLED: 'false'
@@ -276,11 +288,15 @@ check('403 -> failover H1', d1.status === 200 && d1.data.servedBy === 'H1', d1.t
 const cd3 = readPools().pools.p3.keys[0].cooldownUntil - Date.now();
 check('403 cooldown default ~60s', cd3 > 55000 && cd3 <= 60000, String(cd3));
 
-// ===== T7: 5xx failover tanpa cooldown panjang =====
+// ===== T7: 5xx failover + cooldown default, seketika (tanpa sleep) =====
 await mkPool('p4', ['key500', 'OK1']);
+const t7 = Date.now();
 let e1 = await chat('p4', token);
+const t7ms = Date.now() - t7;
 check('500 -> failover OK1', e1.status === 200 && e1.data.servedBy === 'OK1', e1.text);
-check('500 tidak cooldown panjang', (readPools().pools.p4.keys[0].cooldownUntil || 0) === 0);
+const cd4 = readPools().pools.p4.keys[0].cooldownUntil - Date.now();
+check('500 cooldown default ~60s', cd4 > 55000 && cd4 <= 60000, String(cd4));
+check('500 failover seketika (<1500ms)', t7ms < 1500, String(t7ms));
 check('lastError 500 tercatat', /boom/.test(readPools().pools.p4.keys[0].lastError));
 
 // ===== T8: 10 paralel used = 10 =====
@@ -614,6 +630,7 @@ async function spawnPub(port, extraEnv) {
     cwd: PROJ,
     env: {
       ...process.env, HOME: sb, XDG_CONFIG_HOME: sb + '/xdg', PATH: sb + '/bin',
+      KYKLOO_NO_TRAY: '1',
       PORT: String(port), POOLS_PATH: sb + '/pools.json', SETTINGS_PATH: sb + '/settings.json', USAGE_PATH: sb + '/usage.jsonl',
       ...extraEnv
     },
@@ -916,6 +933,82 @@ const embFailKeys = r.data.pools['emb-fail'] && r.data.pools['emb-fail'].keys;
 check('T28 embeddings: key 403 cooldownUntil terisi', embFailKeys && embFailKeys.some(k => k.cooldownUntil > 0), JSON.stringify(embFailKeys && embFailKeys.map(k => [k.value, k.cooldownUntil])));
 r = await api('/api/cli-info', 'GET');
 check('T28 cli-info memuat keyHealth (enabled/intervalMs)', r.data.keyHealth && typeof r.data.keyHealth.enabled === 'boolean' && typeof r.data.keyHealth.intervalMs === 'number', JSON.stringify(r.data.keyHealth));
+
+// ===== T29: failover instan semua status gagal (401/402/408/5xx/network/timeout) + cooldown =====
+const cooldownOf = (poolName, keyValue) => {
+  const p = readPools().pools[poolName];
+  const k = p && p.keys.find(x => x.value === keyValue);
+  return k ? (k.cooldownUntil || 0) - Date.now() : -1;
+};
+
+await mkPool('p401', ['key401', 'OK401']);
+let f401 = await chat('p401', newToken);
+check('401 -> failover OK401', f401.status === 200 && f401.data.servedBy === 'OK401', f401.text);
+check('401 cooldown ~60s', cooldownOf('p401', 'key401') > 55000 && cooldownOf('p401', 'key401') <= 60000, String(cooldownOf('p401', 'key401')));
+
+await mkPool('p402', ['key402', 'OK402']);
+let f402 = await chat('p402', newToken);
+check('402 -> failover OK402', f402.status === 200 && f402.data.servedBy === 'OK402', f402.text);
+const cd402 = cooldownOf('p402', 'key402');
+check('402 quota cooldown default ~30 menit', cd402 > 1700000 && cd402 <= 1800000, String(cd402));
+
+await mkPool('p402ra', ['key402ra', 'OK402B']);
+let f402ra = await chat('p402ra', newToken);
+const cd402ra = cooldownOf('p402ra', 'key402ra');
+check('402 Retry-After dihormati (~9s)', f402ra.status === 200 && f402ra.data.servedBy === 'OK402B' && cd402ra > 7000 && cd402ra <= 9000, f402ra.text + ' cd=' + cd402ra);
+
+await mkPool('p408', ['key408', 'OK408']);
+let f408 = await chat('p408', newToken);
+const cd408 = cooldownOf('p408', 'key408');
+check('408 -> failover OK408 + cooldown ~60s', f408.status === 200 && f408.data.servedBy === 'OK408' && cd408 > 55000 && cd408 <= 60000, f408.text + ' cd=' + cd408);
+
+// network error (baseURL per-key mati di pool mix) → pindah ke key kedua
+r = await api('/api/pools', 'POST', {
+  name: 'pnet', type: 'mix', baseURL: UP,
+  keys: [
+    { value: 'netdead', baseURL: 'http://127.0.0.1:59999/v1' },
+    { value: 'OKNET', baseURL: UP }
+  ]
+});
+check('POST pool pnet', r.status === 200, JSON.stringify(r.data));
+let fnet = await chat('pnet', newToken);
+const cdNet = cooldownOf('pnet', 'netdead');
+const netErr = readPools().pools.pnet.keys[0].lastError || '';
+check('network error -> failover OKNET + cooldown + lastError', fnet.status === 200 && fnet.data.servedBy === 'OKNET' && cdNet > 55000 && cdNet <= 60000 && netErr.length > 0, fnet.text + ' err=' + netErr);
+
+// timeout: upstream menggantung > ATTEMPT_TIMEOUT_MS (800ms di env test) → failover segera
+await mkPool('ptimeout', ['keySlow', 'OKTO']);
+const tt = Date.now();
+let fto = await chat('ptimeout', newToken);
+const ttms = Date.now() - tt;
+const cdSlow = cooldownOf('ptimeout', 'keySlow');
+check('timeout upstream -> failover OKTO', fto.status === 200 && fto.data.servedBy === 'OKTO', fto.text);
+check('timeout dihormati ATTEMPT_TIMEOUT_MS (~800ms, bukan 30s)', ttms >= 700 && ttms < 3000, String(ttms));
+check('timeout key di-cooldown ~60s + lastError timeout', cdSlow > 55000 && cdSlow <= 60000 && /timeout/i.test(readPools().pools.ptimeout.keys[0].lastError || ''), 'cd=' + cdSlow + ' err=' + readPools().pools.ptimeout.keys[0].lastError);
+
+// failover streaming: 500 sebelum header SSE → key berikutnya 200 SSE
+await mkPool('pstreamfail', ['key500', 'SOK']);
+const sres = await fetch(BASE + '/v1/chat/completions', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + newToken },
+  body: JSON.stringify({ model: 'pstreamfail', stream: true, messages: [{ role: 'user', content: 'hi' }] })
+});
+const sbuf = await sres.text();
+check('stream failover 500 -> 200 SSE dari SOK', sres.status === 200 && /"content":"halo "/.test(sbuf) && /\[DONE\]/.test(sbuf), sres.status + ' ' + sbuf.slice(0, 120));
+check('stream failover: key500 cooldown + SOK used=1', cooldownOf('pstreamfail', 'key500') > 55000 && readPools().pools.pstreamfail.keys[1].used === 1, JSON.stringify(readPools().pools.pstreamfail.keys.map(k => [k.value, k.used, k.cooldownUntil > Date.now()])));
+
+// MIX: override model/baseURL per-key tetap dipakai saat key pertama gagal
+received.length = 0; received2.length = 0;
+r = await api('/api/pools', 'POST', {
+  name: 'pmixfail', type: 'mix', baseURL: UP,
+  keys: [
+    { value: 'key500', model: 'm-first', baseURL: UP, source: 'one' },
+    { value: 'up2key', model: 'm-second', baseURL: `http://127.0.0.1:${UP2_PORT}/v1`, source: 'two' }
+  ]
+});
+check('POST mix pmixfail', r.status === 200, JSON.stringify(r.data));
+const fmix = await chat('pmixfail', newToken);
+check('mix failover: key1 gagal di member-nya, key2 pakai override model/baseURL sendiri', fmix.status === 200 && fmix.data.servedBy === 'up2' && fmix.data.model === 'm-second' && received.some(x => x.key === 'key500' && x.model === 'm-first') && received2.some(x => x.key === 'up2key' && x.model === 'm-second'), JSON.stringify({ body: fmix.data && { servedBy: fmix.data.servedBy, model: fmix.data.model }, r1: received.map(x => [x.key, x.model]), r2: received2.map(x => [x.key, x.model]) }));
 
 console.log(`\n=== HASIL: ${pass} PASS, ${fail} FAIL ===`);
 if (fail) console.log('--- server log ---\n' + log.join(''));

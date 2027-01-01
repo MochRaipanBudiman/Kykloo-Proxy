@@ -42,6 +42,7 @@ function baseEnv(overrides = {}) {
     POOLS_PATH: join(SANDBOX, 'pools.json'),
     SETTINGS_PATH: join(SANDBOX, 'settings.json'),
     USAGE_PATH: join(SANDBOX, 'usage.jsonl'),
+    KYKLOO_NO_TRAY: '1',
     ...overrides
   };
 }
@@ -368,6 +369,11 @@ function testConfigUnit() {
   const saved = { PORT: process.env.PORT, RATE_LIMIT_MAX: process.env.RATE_LIMIT_MAX, BACKUP_MAX: process.env.BACKUP_MAX, LOG_FORMAT: process.env.LOG_FORMAT, NODE_ENV: process.env.NODE_ENV };
   delete process.env.PORT; delete process.env.RATE_LIMIT_MAX; delete process.env.BACKUP_MAX; delete process.env.LOG_FORMAT; delete process.env.NODE_ENV;
   try {
+    const emptyDir = join(tmp, 'empty');
+    mkdirSync(emptyDir, { recursive: true });
+    const cfgDefault = loadConfig({ root: emptyDir });
+    assert(cfgDefault.port === 27110 && cfgDefault.proxyPort === 4000, 'T9 default port server 27110 (PROXY_PORT fallback 4000)');
+
     const cfgDev = loadConfig({ root: tmp });
     assert(cfgDev.port === 4321 && cfgDev.rateLimitMax === 42 && cfgDev.backupMax === 3 && cfgDev.logFormat === 'json', 'T9 .env dimuat: PORT/RATE_LIMIT_MAX/BACKUP_MAX/LOG_FORMAT');
 

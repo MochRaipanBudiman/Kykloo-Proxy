@@ -55,7 +55,7 @@ const USAGE = SB + '/usage.jsonl';
 const log = [];
 const app = spawn(process.execPath, ['server.js'], {
   cwd: PROJ,
-  env: { ...process.env, HOME: SB + '/home', XDG_CONFIG_HOME: SB + '/xdg', PATH: SB + '/bin', PORT: String(APP_PORT), POOLS_PATH: POOLS, SETTINGS_PATH: SETTINGS, USAGE_PATH: USAGE },
+  env: { ...process.env, HOME: SB + '/home', XDG_CONFIG_HOME: SB + '/xdg', PATH: SB + '/bin', PORT: String(APP_PORT), POOLS_PATH: POOLS, SETTINGS_PATH: SETTINGS, USAGE_PATH: USAGE, KYKLOO_NO_TRAY: '1' },
   stdio: ['ignore', 'pipe', 'pipe']
 });
 app.stdout.on('data', d => log.push(String(d)));

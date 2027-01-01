@@ -74,6 +74,26 @@ function unitTests() {
   assert(auth.sessionFromReq({ headers: { cookie: '' } }) === null, 'U12 tanpa cookie → null');
 
   assert(auth.login('passwordbaru') !== null && auth.login('salah12345') === null, 'U13 login benar → token, salah → null');
+
+  // Remember Me: claim r di payload + cookie persisten vs cookie sesi.
+  const tokRemember = auth.createSession('dashboard', { remember: true });
+  const sessRemember = auth.verifySession(tokRemember);
+  const sessDefault = auth.verifySession(auth.createSession('dashboard'));
+  assert(sessRemember && sessRemember.remember === true && sessDefault && sessDefault.remember === false, 'U14 createSession default remember=false, remember=true → verifySession.remember');
+  const tokLoginRemember = auth.login('passwordbaru', { remember: true });
+  const sessLoginRemember = auth.verifySession(tokLoginRemember);
+  assert(sessLoginRemember && sessLoginRemember.remember === true, 'U15 login(password, { remember:true }) → sesi remember');
+
+  const cRemember = auth.sessionCookie('tok', { remember: true });
+  const cSession = auth.sessionCookie('tok', { remember: false });
+  const cClear = auth.sessionCookie('', { clear: true });
+  const cDefault = auth.sessionCookie('tok');
+  const cLegacyDays = auth.sessionCookie('tok', 5);
+  const cLegacyZero = auth.sessionCookie('', 0);
+  assert(/Max-Age=2592000/.test(cRemember) && /HttpOnly/.test(cRemember) && /SameSite=Lax/.test(cRemember), 'U16 cookie remember=true → Max-Age 30 hari + HttpOnly + SameSite=Lax');
+  assert(!/Max-Age/.test(cSession) && cSession.startsWith('kykloo_session=tok;'), 'U17 cookie remember=false → cookie sesi tanpa Max-Age');
+  assert(/Max-Age=0/.test(cClear), 'U18 cookie clear → Max-Age=0');
+  assert(/Max-Age=2592000/.test(cDefault) && /Max-Age=432000/.test(cLegacyDays) && /Max-Age=0/.test(cLegacyZero), 'U19 kompat lama: sessionCookie(token) 30 hari, (token,5)=5 hari, (token,0)=hapus');
 }
 
 /* ============ Bag 2: integrasi (server sandbox) ============ */
@@ -104,6 +124,7 @@ function baseEnv(overrides = {}) {
     SETTINGS_PATH: join(SANDBOX, 'settings.json'),
     USAGE_PATH: join(SANDBOX, 'usage.jsonl'),
     KEY_HEALTH_ENABLED: 'false',
+    KYKLOO_NO_TRAY: '1',
     ...overrides
   };
 }
@@ -152,8 +173,10 @@ async function integrationTests() {
     });
     const cookie = cookieOf(r);
     const sj = await r.json();
+    const scSetup = r.headers.get('set-cookie') || '';
     assert(r.status === 200 && sj.ok === true && cookie.length > 20, 'I6 setup password kuat → 200 + cookie sesi');
-    assert((r.headers.get('set-cookie') || '').includes('HttpOnly') && (r.headers.get('set-cookie') || '').includes('SameSite=Lax'), 'I7 cookie: HttpOnly + SameSite=Lax');
+    assert(scSetup.includes('HttpOnly') && scSetup.includes('SameSite=Lax'), 'I7 cookie: HttpOnly + SameSite=Lax');
+    assert(sj.remember === false && !/Max-Age/.test(scSetup), 'I7b setup default tanpa remember → cookie sesi (tanpa Max-Age)');
 
     r = await fetch(BASE + '/api/auth/setup', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -178,6 +201,7 @@ async function integrationTests() {
     r = await fetch(BASE + '/login');
     const loginHtml = await r.text();
     assert(r.status === 200 && (r.headers.get('content-type') || '').includes('html') && /type="password"/.test(loginHtml), 'I13 /login → 200 html dengan form password');
+    assert(/name="remember"/.test(loginHtml) && /Remember Me/i.test(loginHtml), 'I13b /login memuat checkbox Remember Me (default tidak dicentang)');
 
     r = await fetch(BASE + '/api/auth/login', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -191,7 +215,22 @@ async function integrationTests() {
       body: JSON.stringify({ password: 'rahasia-dashboard-1' })
     });
     const cookie2 = cookieOf(r);
+    const scLoginSession = r.headers.get('set-cookie') || '';
     assert(r.status === 200 && cookie2.length > 20, 'I15 login password benar → 200 + cookie baru');
+    assert(!/Max-Age/.test(scLoginSession), 'I15b login tanpa remember → cookie sesi (tanpa Max-Age)');
+
+    // login Remember Me → cookie persisten 30 hari
+    r = await fetch(BASE + '/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'rahasia-dashboard-1', remember: true })
+    });
+    const cookieR = cookieOf(r);
+    const scLoginRemember = r.headers.get('set-cookie') || '';
+    const jr = await r.json();
+    assert(r.status === 200 && cookieR.length > 20 && jr.remember === true && /Max-Age=2592000/.test(scLoginRemember), 'I15c login remember=true → cookie persisten Max-Age 30 hari');
+    const stR = await (await fetch(BASE + '/api/auth/status', { headers: { cookie: 'kykloo_session=' + cookieR } })).json();
+    const stNo = await (await fetch(BASE + '/api/auth/status', { headers: { cookie: 'kykloo_session=' + cookie2 } })).json();
+    assert(stR.authenticated === true && stR.remember === true && stNo.authenticated === true && stNo.remember === false, 'I15d status: sesi remember=true vs sesi biasa=false');
 
     // --- gateway /v1 tidak terpengaruh password ---
     const info = await (await fetch(BASE + '/api/auth/status')).json(); // status bebas akses
@@ -219,7 +258,9 @@ async function integrationTests() {
       body: JSON.stringify({ currentPassword: 'rahasia-dashboard-1', newPassword: 'password-baru-99' })
     });
     const cookie3 = cookieOf(r);
+    const scChange = r.headers.get('set-cookie') || '';
     assert(r.status === 200 && cookie3.length > 20, 'I19 ganti password benar → 200 + cookie baru');
+    assert(!/Max-Age/.test(scChange), 'I19b ganti password dari sesi biasa → cookie baru tetap cookie sesi (tanpa Max-Age)');
 
     r = await fetch(BASE + '/api/pools', { headers: { cookie: 'kykloo_session=' + cookie2 } });
     assert(r.status === 401, 'I20 cookie lama gugur setelah ganti password (sessionSecret baru)');
@@ -237,9 +278,21 @@ async function integrationTests() {
 
     r = await fetch(BASE + '/api/auth/login', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: 'password-baru-99' })
+      body: JSON.stringify({ password: 'password-baru-99', remember: true })
     });
-    assert(r.status === 200, 'I24 login ulang dengan password baru → 200');
+    const cookieR2 = cookieOf(r);
+    assert(r.status === 200 && /Max-Age=2592000/.test(r.headers.get('set-cookie') || ''), 'I24 login ulang dengan password baru + remember → 200 + cookie persisten');
+
+    // ganti password dari sesi Remember Me → mode remember dipertahankan
+    r = await fetch(BASE + '/api/auth/password', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', cookie: 'kykloo_session=' + cookieR2 },
+      body: JSON.stringify({ currentPassword: 'password-baru-99', newPassword: 'password-baru-100' })
+    });
+    const cookieR3 = cookieOf(r);
+    const jp = await r.json();
+    assert(r.status === 200 && jp.remember === true && /Max-Age=2592000/.test(r.headers.get('set-cookie') || ''), 'I24b ganti password dari sesi Remember Me → cookie baru tetap persisten 30 hari');
+    const stR3 = await (await fetch(BASE + '/api/auth/status', { headers: { cookie: 'kykloo_session=' + cookieR3 } })).json();
+    assert(stR3.authenticated === true && stR3.remember === true, 'I24c sesi setelah ganti password tetap remember=true');
 
     // --- persistensi: settings.json memuat auth, token tetap ada ---
     const settingsFile = JSON.parse(readFileSync(join(SANDBOX, 'settings.json'), 'utf8'));

@@ -2,6 +2,29 @@
 
 Riwayat versi per release (tag GitHub Release). Format ringkas: section per versi, bullet fitur utama.
 
+## [v0.5.3] — 2027-01-01
+
+### Diubah
+- **Default port server `3000` → `27110`** — menghindari tabrakan dengan port dev umum (React/Next/Express di 3000). Override tetap bisa lewat `PORT` di `.env` atau `kykloo --port <n>`; pengguna yang sudah menyetel `PORT=3000` secara eksplisit tidak terpengaruh. Docker (`Dockerfile`, `docker-compose.yml`), Prometheus target, OpenAPI, `.env.example`, dan dokumentasi ikut disesuaikan.
+
+### Ditambahkan
+- **Remember Me login dashboard** — checkbox di halaman `/login` dan gate first-run; dicentang → cookie persisten `Max-Age` 30 hari (auto login), tidak dicentang → cookie sesi browser (hilang saat browser ditutup, default tidak dicentang). Mode remember disimpan sebagai claim `r` di token sesi, ditampilkan di `/api/auth/status`, dan dipertahankan saat ganti password.
+- **Failover instan pool MIX/ALL** — status upstream `401/402/403/408/429/5xx`, error jaringan, dan timeout per-attempt langsung pindah ke key berikutnya tanpa `sleep`; key gagal di-cooldown (default 60 detik; `402` kuota default 30 menit; `Retry-After` dihormati untuk `402`/`429`). Override `model`/`baseURL` per-key pool MIX tetap dipakai. Konfigurasi baru: `QUOTA_COOLDOWN_MS` (default 30 menit) dan `ATTEMPT_TIMEOUT_MS` (default 30 detik, terpisah dari `UPSTREAM_TIMEOUT_MS` untuk fase body/stream).
+
+### Diperbaiki
+- **Tray desktop dimiliki proses server** — ikon Kykloo muncul satu kali untuk semua cara menjalankan (`kykloo --dashboard`/autostart, `kykloo`, `kykloo --server`, `npm start`, `node server.js`), bukan dibuat launcher; menu Buka Dashboard / Restart Server / Autostart / Keluar berfungsi, tray ditutup rapi saat shutdown. Nonaktif via `--no-tray`, `KYKLOO_NO_TRAY=1`, atau otomatis di Linux headless.
+- **Tray gagal spawn karena export/izin binary** — `systray2` mengekspor `{ default: SysTray }` kini di-resolve benar; binary tray yang terpasang tanpa bit executable (`664`, `chmod('+x')` systray2 gagal diam-diam → `EACCES`) kini dijamin executable (`0755`) sebelum tray dijalankan.
+- **Ikon tray Windows multi-size** — `public/kykloo-tray.ico` kini memuat ukuran 16/24/32/48/64 px agar tajam di taskbar Windows.
+
+### Test
+- `test-app`: 242 PASS, 0 FAIL (tambah 401/402/402+Retry-After/408/network/timeout/stream/MIX override + cooldown 5xx).
+- `test-auth`: 53 PASS, 0 FAIL (unit + integrasi Remember Me, cookie sesi vs persisten, ganti password).
+- `test-launcher`: 54 PASS, 0 FAIL (resolve export systray2, headless, ready/close, isolasi `--no-tray`/env, izin binary tray, default port 27110 + override `PORT`).
+- `test-prod`: 53 PASS, 0 FAIL (default port server 27110 + `PROXY_PORT` fallback 4000).
+- Total `npm test`: 483 PASS, 0 FAIL (usage 25, unit 36, app 242, proxy 14, quick-connect 6, auth 53, launcher 54, prod 53).
+- Verifikasi tray Linux nyata: log `tray active`, binary `tray_linux_release` jalan sebagai child server dan mati bersih setelah shutdown.
+- Smoke test default port: `node server.js` tanpa `PORT` melayani `/health` di `127.0.0.1:27110`.
+
 ## [v0.5.2] — 2026-12-31
 
 **Refactor gateway + spesifikasi OpenAPI.**
@@ -72,3 +95,4 @@ Riwayat versi per release (tag GitHub Release). Format ringkas: section per vers
 [v0.3.0]: https://github.com/MochRaipanBudiman/Kykloo-Proxy/releases/tag/v0.3.0
 [v0.2.0]: https://github.com/MochRaipanBudiman/Kykloo-Proxy/releases/tag/v0.2.0
 [v0.5.2]: https://github.com/MochRaipanBudiman/Kykloo-Proxy/releases/tag/v0.5.2
+[v0.5.3]: https://github.com/MochRaipanBudiman/Kykloo-Proxy/releases/tag/v0.5.3

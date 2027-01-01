@@ -27,14 +27,14 @@ USER appuser
 
 # Default container: listen di semua interface supaya port mapping works.
 ENV HOST=0.0.0.0 \
-    PORT=3000 \
+    PORT=27110 \
     POOLS_PATH=/app/data/pools.json \
     SETTINGS_PATH=/app/data/settings.json \
     USAGE_PATH=/app/data/usage.jsonl
 
-EXPOSE 3000
+EXPOSE 27110
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD node -e "fetch('http://127.0.0.1:27110/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 CMD ["node", "server.js"]

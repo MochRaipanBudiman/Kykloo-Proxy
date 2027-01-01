@@ -12,6 +12,7 @@ const { spawn } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const SERVER_JS = path.join(ROOT, 'server.js');
 const PKG = require(path.join(ROOT, 'package.json'));
+const DEFAULT_PORT = 27110;
 
 function settingsPath() {
   return process.env.SETTINGS_PATH ? path.resolve(process.env.SETTINGS_PATH) : path.join(ROOT, 'settings.json');
@@ -117,18 +118,21 @@ async function waitForServer(port, host, timeoutMs = 15000) {
   return false;
 }
 
-function serverEnv(port) {
+function serverEnv(port, opts = {}) {
   const env = Object.assign({}, process.env);
   if (port) env.PORT = String(port);
+  if (opts && opts.tray === false) env.KYKLOO_NO_TRAY = '1';
   return env;
 }
 
 // startServerBackground — server detached, log ke file; launcher boleh exit.
-function startServerBackground(port, logFile) {
+// Server pemilik tray desktop (bukan launcher) agar ikon tetap ada setelah launcher keluar.
+function startServerBackground(port, logFile, opts = {}) {
   const child = spawn(process.execPath, [SERVER_JS], {
     cwd: ROOT,
-    env: serverEnv(port),
+    env: serverEnv(port, opts),
     detached: true,
+    windowsHide: true,
     stdio: ['ignore', fs.openSync(logFile, 'a'), fs.openSync(logFile, 'a')]
   });
   child.unref();
@@ -136,10 +140,10 @@ function startServerBackground(port, logFile) {
 }
 
 // startServerForeground — server di foreground (log ke terminal, Ctrl+C stop).
-function startServerForeground(port) {
+function startServerForeground(port, opts = {}) {
   const child = spawn(process.execPath, [SERVER_JS], {
     cwd: ROOT,
-    env: serverEnv(port),
+    env: serverEnv(port, opts),
     stdio: 'inherit'
   });
   return child;
@@ -166,14 +170,14 @@ function openBrowser(url) {
 async function actionDashboard(opts = {}) {
   const port = opts.port || null;
   const host = process.env.HOST || '127.0.0.1';
-  const url = 'http://' + (host === '0.0.0.0' ? '127.0.0.1' : host) + ':' + (port || Number(process.env.PORT) || 3000);
-  const running = await healthCheck(port || Number(process.env.PORT) || 3000, host);
+  const url = 'http://' + (host === '0.0.0.0' ? '127.0.0.1' : host) + ':' + (port || Number(process.env.PORT) || DEFAULT_PORT);
+  const running = await healthCheck(port || Number(process.env.PORT) || DEFAULT_PORT, host);
   let child = null;
   if (!running.ok) {
     const logFile = path.join(ROOT, 'kykloo.log');
     console.log('Menjalankan server Kyklóo (background, log: kykloo.log)…');
-    child = startServerBackground(port, logFile);
-    const ready = await waitForServer(port || Number(process.env.PORT) || 3000, host);
+    child = startServerBackground(port, logFile, opts);
+    const ready = await waitForServer(port || Number(process.env.PORT) || DEFAULT_PORT, host);
     if (!ready) {
       console.error('Server gagal start dalam 15s — cek ' + logFile);
       return { ok: false, url };
@@ -187,50 +191,19 @@ async function actionDashboard(opts = {}) {
   } else {
     console.log('Dashboard: ' + url + '  (buka manual di browser)');
   }
-  // Tray desktop (opsional, degradasi anggun bila headless).
   if (opts.tray !== false) {
-    const { createTray } = require('../lib/tray');
-    const { createAutostart } = require('../lib/autostart');
-    const auto = createAutostart();
-    const st = auto.status();
-    const trayRes = createTray({
-      autostartEnabled: st.enabled,
-      onOpen: () => { openBrowser(url); },
-      onRestart: () => {
-        try { if (child) child.kill(); } catch (e) { /* sudah mati */ }
-        const c = startServerBackground(port, path.join(ROOT, 'kykloo.log'));
-        waitForServer(port || Number(process.env.PORT) || 3000, host).then((ok) => {
-          console.log(ok ? 'Server di-restart.' : 'Restart server gagal — cek kykloo.log');
-        });
-      },
-      onToggleAutostart: () => {
-        const r = auto.toggle();
-        if (trayRes.ok && trayRes.updateAutostartLabel) trayRes.updateAutostartLabel(r.enabled);
-        console.log('Autostart ' + (r.enabled ? 'AKTIF' : 'OFF') + ' (' + r.platform + ': ' + r.file + ')');
-      },
-      onQuit: () => {
-        try { if (child) child.kill(); } catch (e) { /* sudah mati */ }
-        console.log('Tray ditutup' + (child ? ' — server background dihentikan.' : ' (server tetap jalan).'));
-        process.exit(0);
-      }
-    });
-    if (trayRes.ok) {
-      console.log('Tray desktop aktif (klik tray: buka dashboard / restart / autostart / keluar).');
-      // Process tetap hidup selama tray jalan (event loop systray2).
-      return { ok: true, url, tray: true };
-    }
-    console.log('Tray desktop tidak tersedia (' + trayRes.reason + ') — mode tanpa tray.');
+    console.log('Tray desktop dikelola server Kyklóo (ikon Kykloo muncul di taskbar selama server berjalan).');
   }
   if (child) {
-    console.log('Server berjalan di background (pid ' + child.pid + '). Keluar dari menu tidak mematikan server.');
+    console.log('Server berjalan di background (pid ' + child.pid + '). Launcher boleh ditutup.');
   }
-  return { ok: true, url, tray: false };
+  return { ok: true, url, tray: opts.tray !== false };
 }
 
 function actionServer(opts = {}) {
   const port = opts.port || null;
   console.log('Menjalankan server di foreground (Ctrl+C untuk berhenti)…');
-  const child = startServerForeground(port);
+  const child = startServerForeground(port, opts);
   child.on('exit', (code) => { process.exit(code === null ? 0 : code); });
   return { ok: true, mode: 'foreground' };
 }
@@ -242,7 +215,7 @@ async function actionSettings(opts = {}) {
   const auto = createAutostart();
   const st = auto.status();
   const env = {
-    PORT: process.env.PORT || '3000',
+    PORT: process.env.PORT || String(DEFAULT_PORT),
     KEY_HEALTH_ENABLED: process.env.KEY_HEALTH_ENABLED || 'true',
     KEY_HEALTH_INTERVAL_MS: process.env.KEY_HEALTH_INTERVAL_MS || '900000'
   };
@@ -333,7 +306,7 @@ function printHelp() {
     '  --reset-password Hapus password dashboard (gate setup muncul lagi)\n' +
     '\n' +
     'Opsi:\n' +
-    '  --port <n>       Port server untuk run ini (default .env/3000)\n' +
+    '  --port <n>       Port server untuk run ini (default .env/' + DEFAULT_PORT + ')\n' +
     '  --no-browser     Jangan buka browser otomatis\n' +
     '  --no-tray        Jangan pasang tray desktop\n' +
     '  --help           Bantuan ini\n' +

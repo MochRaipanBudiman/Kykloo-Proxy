@@ -7,6 +7,7 @@ const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const path = require('path');
+const { spawn } = require('child_process');
 const { createPoolStore, normalizeKey, normalizePool, normalizeSplit, normalizeModel, poolModels, normalizeBudget } = require('./lib/store');
 const { createSettings, isValidClientId } = require('./lib/settings');
 const { createGateway, normalizeEndpoint } = require('./lib/gateway');
@@ -134,6 +135,10 @@ function loginPage(next) {
   label { display:block; font-size:13px; color:#aeb8d4; margin:12px 0 6px; }
   input { width:100%; padding:10px 12px; border-radius:10px; border:1px solid #2a3557; background:#0b1020; color:#e6edf7; font-size:14px; }
   input:focus { outline:2px solid #22d3ee; border-color:#22d3ee; }
+  .remember { display:flex; align-items:flex-start; gap:10px; margin:16px 0 0; cursor:pointer; user-select:none; }
+  .remember input { width:auto; margin:2px 0 0; accent-color:#22d3ee; cursor:pointer; }
+  .remember span { font-size:13px; color:#d5def5; line-height:1.35; }
+  .remember small { display:block; margin-top:2px; color:#8b96b5; font-size:11.5px; }
   button { width:100%; margin-top:18px; padding:11px; border:0; border-radius:10px; background:#22d3ee; color:#06283d;
            font-weight:700; font-size:14px; cursor:pointer; }
   button:disabled { opacity:.6; cursor:wait; }
@@ -146,6 +151,10 @@ function loginPage(next) {
     <p class="sub">Masukkan password dashboard. Token gateway <code>/v1</code> tidak berubah.</p>
     <label for="pw">Password</label>
     <input id="pw" name="password" type="password" autocomplete="current-password" autofocus required>
+    <label class="remember" for="remember">
+      <input id="remember" name="remember" type="checkbox">
+      <span>Remember Me<small>Auto login di browser ini selama 30 hari. Jika tidak dicentang, login berakhir saat browser ditutup.</small></span>
+    </label>
     <button id="btn" type="submit">Masuk</button>
     <p class="msg" id="msg" role="status"></p>
   </form>
@@ -159,7 +168,10 @@ function loginPage(next) {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: document.getElementById('pw').value })
+        body: JSON.stringify({
+          password: document.getElementById('pw').value,
+          remember: document.getElementById('remember').checked
+        })
       });
       if (res.ok) { location.href = ${JSON.stringify(n)}; return; }
       let m = 'password salah';
@@ -173,15 +185,24 @@ function loginPage(next) {
 </html>`;
 }
 
+function parseRemember(v) {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return v === 1;
+  if (typeof v === 'string') return /^(1|true|on|yes)$/i.test(v.trim());
+  return false;
+}
+
 app.get('/login', (req, res) => {
   if (auth.isConfigured() && auth.sessionFromReq(req)) return res.redirect(302, safeNext(req.query.next));
   res.type('html').send(loginPage(req.query.next));
 });
 
 app.get('/api/auth/status', (req, res) => {
+  const sess = auth.sessionFromReq(req);
   res.json({
     configured: auth.isConfigured(),
-    authenticated: !!auth.sessionFromReq(req),
+    authenticated: !!sess,
+    remember: !!(sess && sess.remember),
     sessionDays: auth.SESSION_DAYS,
     minPasswordLength: auth.MIN_PASSWORD_LEN,
     cookieName: auth.COOKIE_NAME
@@ -192,10 +213,11 @@ app.post('/api/auth/setup', (req, res) => {
   const blocked = loginThrottle(req);
   if (blocked) return res.status(429).json({ error: { message: 'terlalu banyak percobaan — coba lagi setelah ' + blocked + 's', type: 'rate_limit_error', code: 'login_throttled' } });
   try {
+    const remember = parseRemember(req.body && req.body.remember);
     const r = auth.setupPassword(req.body && req.body.password);
-    const token = auth.login(req.body && req.body.password);
-    res.setHeader('Set-Cookie', auth.sessionCookie(token));
-    res.json({ ok: true, configured: true, sessionDays: auth.SESSION_DAYS, ...r });
+    const token = auth.login(req.body && req.body.password, { remember });
+    res.setHeader('Set-Cookie', auth.sessionCookie(token, { remember }));
+    res.json({ ok: true, configured: true, remember, sessionDays: auth.SESSION_DAYS, ...r });
   } catch (e) {
     const status = e.code === 'ALREADY_SET' ? 409 : e.code === 'WEAK' ? 400 : 500;
     res.status(status).json({ error: { message: e.message, type: 'invalid_request_error', code: String(e.code || 'auth_error').toLowerCase() } });
@@ -205,30 +227,33 @@ app.post('/api/auth/setup', (req, res) => {
 app.post('/api/auth/login', (req, res) => {
   const blocked = loginThrottle(req);
   if (blocked) return res.status(429).json({ error: { message: 'terlalu banyak percobaan — coba lagi setelah ' + blocked + 's', type: 'rate_limit_error', code: 'login_throttled' } });
-  const token = auth.login(req.body && req.body.password);
+  const remember = parseRemember(req.body && req.body.remember);
+  const token = auth.login(req.body && req.body.password, { remember });
   if (!token) {
     return res.status(401).json({ error: { message: 'password salah', type: 'authentication_error', code: 'invalid_password' } });
   }
-  res.setHeader('Set-Cookie', auth.sessionCookie(token));
-  res.json({ ok: true, sessionDays: auth.SESSION_DAYS });
+  res.setHeader('Set-Cookie', auth.sessionCookie(token, { remember }));
+  res.json({ ok: true, remember, sessionDays: auth.SESSION_DAYS });
 });
 
 app.post('/api/auth/logout', (req, res) => {
   // Cabut sesi saat ini (server-side) + cookie Max-Age=0 (client-side).
   const cur = auth.sessionFromReq(req);
   if (cur && cur.j) auth.revokeSession(cur.j);
-  res.setHeader('Set-Cookie', auth.sessionCookie('', 0));
+  res.setHeader('Set-Cookie', auth.sessionCookie('', { clear: true }));
   res.json({ ok: true });
 });
 
 app.put('/api/auth/password', (req, res) => {
   const b = req.body || {};
   try {
+    const remember = !!(req.authSession && req.authSession.remember);
     const r = auth.changePassword(b.currentPassword, b.newPassword);
-    // sessionSecret baru → semua sesi lama gugur; beri klien ini sesi baru.
-    const token = auth.createSession('dashboard');
-    res.setHeader('Set-Cookie', auth.sessionCookie(token));
-    res.json({ ok: true, configured: true, ...r });
+    // sessionSecret baru → semua sesi lama gugur; beri klien ini sesi baru
+    // dengan mode Remember Me yang sama seperti sesi sebelumnya.
+    const token = auth.createSession('dashboard', { remember });
+    res.setHeader('Set-Cookie', auth.sessionCookie(token, { remember }));
+    res.json({ ok: true, configured: true, remember, ...r });
   } catch (e) {
     const status = e.code === 'BAD_CURRENT' ? 401 : e.code === 'WEAK' ? 400 : e.code === 'NOT_SET' ? 409 : 500;
     res.status(status).json({ error: { message: e.message, type: 'invalid_request_error', code: String(e.code || 'auth_error').toLowerCase() } });
@@ -1331,6 +1356,130 @@ app.use((err, req, res, next) => {
 /* ---------------- startup, TLS opsional, graceful shutdown ---------------- */
 const useTls = Boolean(config.sslKeyPath && config.sslCertPath);
 
+/* ---------- system tray: satu pemilik = proses server ---------- */
+// Tray muncul saat server dijalankan dengan cara apa pun: `npm start`, `node server.js`,
+// kykloo (autostart / manual) maupun `kykloo --server`. Nonaktif via --no-tray /
+// KYKLOO_NO_TRAY=1 atau otomatis saat headless (Linux tanpa DISPLAY/WAYLAND_DISPLAY).
+let trayHandle = null;
+let restarting = false;
+
+function dashboardUrl() {
+  const shownHost = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : (HOST.includes(':') ? `[${HOST}]` : HOST);
+  const scheme = useTls ? 'https' : 'http';
+  return `${scheme}://${shownHost}:${PORT}`;
+}
+
+function openBrowser(url) {
+  const plat = process.platform;
+  let cmd, args;
+  if (plat === 'win32') { cmd = 'cmd'; args = ['/c', 'start', '', url]; }
+  else if (plat === 'darwin') { cmd = 'open'; args = [url]; }
+  else { cmd = 'xdg-open'; args = [url]; }
+  try {
+    const child = spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true });
+    child.on('error', () => { /* tanpa GUI/headless: URL tetap ada di log */ });
+    child.unref();
+  } catch (e) { /* gagal buka browser tidak fatal */ }
+}
+
+function trayDisabledReason() {
+  if (process.argv.includes('--no-tray')) return 'flag --no-tray';
+  const v = String(process.env.KYKLOO_NO_TRAY || '').trim().toLowerCase();
+  if (v === '1' || v === 'true' || v === 'yes' || v === 'on') return 'KYKLOO_NO_TRAY=' + v;
+  if (!['win32', 'linux', 'darwin'].includes(process.platform)) return 'platform tidak didukung tray';
+  return '';
+}
+
+function closeTray() {
+  const h = trayHandle;
+  trayHandle = null;
+  if (!h || typeof h.close !== 'function') return Promise.resolve();
+  return Promise.resolve().then(() => h.close()).catch(() => {});
+}
+
+// Spawn ulang server detached setelah server lama menutup port.
+function spawnReplacement() {
+  const script = process.argv[1] || __filename;
+  const args = [script, ...process.argv.slice(2)];
+  const logPath = process.env.KYKLOO_LOG_FILE || path.join(__dirname, 'kykloo.log');
+  let out = 'ignore';
+  try { out = fs.openSync(logPath, 'a'); } catch (e) { out = 'ignore'; }
+  try {
+    const child = spawn(process.execPath, args, {
+      cwd: __dirname,
+      env: process.env,
+      detached: true,
+      stdio: ['ignore', out, out],
+      windowsHide: true
+    });
+    child.on('error', () => { /* log tidak tersedia — server lama tetap berhenti */ });
+    child.unref();
+  } catch (e) { /* gagal spawn pengganti — log error */ }
+  if (typeof out === 'number') { try { fs.closeSync(out); } catch (e) { /* abaikan */ } }
+}
+
+function restartFromTray() {
+  if (restarting || shuttingDown) return;
+  restarting = true;
+  log.info('restart requested', { source: 'tray' });
+  const finish = () => {
+    spawnReplacement();
+    process.exit(0);
+  };
+  // Beri tray waktu menutup binary-nya, lalu tutup listener dan spawn pengganti.
+  const kicked = closeTray();
+  const afterCloseTray = () => {
+    try { if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections(); } catch (e) { /* abaikan */ }
+    try { if (typeof server.closeAllConnections === 'function') server.closeAllConnections(); } catch (e) { /* abaikan */ }
+    const force = setTimeout(finish, 5000);
+    force.unref();
+    server.close(() => { clearTimeout(force); finish(); });
+  };
+  if (kicked && typeof kicked.then === 'function') kicked.then(afterCloseTray, afterCloseTray);
+  else afterCloseTray();
+}
+
+function startTray() {
+  const disabled = trayDisabledReason();
+  if (disabled) {
+    log.info('tray disabled', { reason: disabled });
+    return;
+  }
+  const { createTray } = require('./lib/tray');
+  const { createAutostart } = require('./lib/autostart');
+  const auto = createAutostart();
+  const res = createTray({
+    autostartEnabled: auto.status().enabled,
+    tooltip: `Kyklóo Proxy — berjalan di ${dashboardUrl()}`,
+    onOpen: () => openBrowser(dashboardUrl()),
+    onRestart: () => restartFromTray(),
+    onToggleAutostart: () => {
+      try {
+        const r = auto.toggle();
+        if (res && res.updateAutostartLabel) res.updateAutostartLabel(r.enabled);
+        log.info('autostart changed', { enabled: r.enabled, platform: r.platform, file: r.file });
+      } catch (e) {
+        log.warn('autostart toggle failed', { message: String(e && e.message || e) });
+      }
+    },
+    onQuit: () => shutdown('tray')
+  });
+  if (!res.ok) {
+    log.info('tray unavailable', { reason: res.reason });
+    return;
+  }
+  trayHandle = res;
+  if (res.ready && typeof res.ready.then === 'function') {
+    res.ready.then((ok) => {
+      if (ok) log.info('tray active', { platform: process.platform, tooltip: `Kyklóo Proxy — berjalan di ${dashboardUrl()}` });
+      else {
+        if (trayHandle === res) trayHandle = null;
+        log.warn('tray failed to start', { platform: process.platform });
+      }
+    }).catch(() => {});
+  }
+}
+
 function onListen() {
   // Pastikan settings.json + token (default + per CLI) ada sejak awal.
   ensureClientTokens();
@@ -1348,6 +1497,7 @@ function onListen() {
     opencode: opencodeConfigPath(),
     kilo: kiloConfigPath()
   });
+  startTray();
 }
 
 let server;
@@ -1382,14 +1532,20 @@ function shutdown(signal) {
     process.exit(0);
   }, 10000);
   force.unref();
+  const finishExit = (code) => {
+    clearTimeout(force);
+    const closed = closeTray();
+    if (closed && typeof closed.then === 'function') closed.then(() => process.exit(code), () => process.exit(code));
+    else process.exit(code);
+  };
   server.close((err) => {
     if (err) {
       log.error('server close error', { message: String(err && err.message || err) });
-      process.exit(1);
+      finishExit(1);
+      return;
     }
-    clearTimeout(force);
     log.info('shutdown complete', { signal });
-    process.exit(0);
+    finishExit(0);
   });
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));

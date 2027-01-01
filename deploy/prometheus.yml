@@ -8,6 +8,6 @@ scrape_configs:
   - job_name: kykloo
     metrics_path: /metrics
     static_configs:
-      - targets: ["kykloo:3000"]
+      - targets: ["kykloo:27110"]
         labels:
           app: kykloo

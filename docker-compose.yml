@@ -7,11 +7,11 @@ services:
     image: kykloo:latest
     container_name: kykloo
     ports:
-      - "3000:3000"
+      - "27110:27110"
     environment:
       NODE_ENV: production
       HOST: 0.0.0.0
-      PORT: "3000"
+      PORT: "27110"
       # Sesuaikan bila perlu:
       # PUBLIC_URL: https://kykloo.example.com
       # LOG_FORMAT: json

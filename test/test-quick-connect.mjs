@@ -51,7 +51,8 @@ async function startServer() {
       PORT: String(PORT),
       POOLS_PATH,
       SETTINGS_PATH,
-      USAGE_PATH
+      USAGE_PATH,
+      KYKLOO_NO_TRAY: '1'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });

@@ -392,15 +392,19 @@ async function authSetupSave(e){
   if(pw.length < 8){ msg.textContent = 'Password minimal 8 karakter.'; return; }
   if(pw !== pw2){ msg.textContent = 'Ulangi password tidak sama.'; return; }
   msg.textContent = '';
+  const rememberEl = $('auth-setup-remember');
+  const remember = !!(rememberEl && rememberEl.checked);
   try{
-    await apiFetch('/api/auth/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
+    await apiFetch('/api/auth/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw, remember }) });
     $('auth-gate').hidden = true;
     state.authConfigured = true;
     const btn = $('auth-change-btn');
     if(btn) btn.hidden = false;
     $('auth-setup-pw').value = '';
     $('auth-setup-pw2').value = '';
-    toast('Password dashboard tersimpan — sesi login berlaku 30 hari.', 'ok');
+    toast(remember
+      ? 'Password dashboard tersimpan — Remember Me aktif (auto login 30 hari).'
+      : 'Password dashboard tersimpan — login berakhir saat browser ditutup.', 'ok');
   }catch(err){ msg.textContent = err.message; }
 }
 
