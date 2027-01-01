@@ -25,7 +25,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: 'Kyklóo Proxy v${{ github.ref_name }}'
+          name: 'Kyklóo Proxy ${{ github.ref_name }}'
           files: |
             CHANGELOG.md
             README.md
