@@ -1,6 +1,6 @@
 {
   "name": "kykloo",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "description": "Dashboard + gateway key-pool OpenAI-compatible: rotasi API key round-robin, fallback otomatis, deteksi CLI otomatis, token per CLI, monitoring token & latensi",
   "main": "server.js",
   "bin": {
