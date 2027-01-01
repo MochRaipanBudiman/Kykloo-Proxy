@@ -1,5 +1,7 @@
 # Kyklóo Proxy
 
+> **Rilis perdana:** v0.1.0 — ini adalah release pertama Kyklóo Proxy.
+
 Dashboard lokal + gateway OpenAI-compatible untuk mengelola banyak API key per model, lengkap dengan deteksi CLI/AI agent terpasang, token akses per CLI, dan monitoring pemakaian token.
 
 Gateway memutar API key secara round-robin per pool, dengan cooldown dan failover otomatis saat error/limit (401/402/403/408/429/5xx/network/timeout) tanpa jeda antar-percobaan. Cocok dipasang di satu mesin lalu dihubungkan ke Kilo CLI, OpenCode, atau agent lain yang mendukung `OPENAI_BASE_URL`.

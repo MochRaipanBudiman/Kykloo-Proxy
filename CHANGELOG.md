@@ -1,6 +1,8 @@
 # CHANGELOG — Kyklóo Proxy
 
-## [v0.6.0] — 2027-01-02
+## [v0.1.0] — 2027-01-02
+
+Rilis pertama Kyklóo Proxy.
 
 ### Ditambahkan
 - **Pool minimize/fullsize** — kartu pool default collapsed (minimize), klik card-head untuk expand/collapse detail pool.
@@ -9,4 +11,4 @@
 - **CI/CD GitHub Actions** — `ci.yml` (`npm test` pada push/PR) dan `release.yml` (rilis otomatis saat tag `v*` dipush).
 
 ### Diubah
-- Format nama release GitHub: `Kyklóo Proxy v0.5.X` (single `v`, konsisten dengan tag).
+- Format nama release GitHub: `Kyklóo Proxy v0.1.0` (single `v`, konsisten dengan tag).
