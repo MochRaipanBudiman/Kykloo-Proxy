@@ -8,6 +8,8 @@ const path = require('path');
 const http = require('http');
 const readline = require('readline');
 const { spawn } = require('child_process');
+const updateLib = require('../lib/update');
+const { loadEnvFile } = require('../lib/config');
 
 const ROOT = path.join(__dirname, '..');
 const SERVER_JS = path.join(ROOT, 'server.js');
@@ -23,10 +25,10 @@ function envFilePath() {
 
 /* ---------- parsing & util murni (diuji test-launcher) ---------- */
 
-// parseArgs(argv) → { mode, port, browser, tray, autostart }
-// mode: 'menu' | 'dashboard' | 'server' | 'settings' | 'autostart' | 'reset-password' | 'help' | 'version'
+// parseArgs(argv) → { mode, port, browser, tray, autostart, yes }
+// mode: 'menu' | 'dashboard' | 'server' | 'settings' | 'autostart' | 'reset-password' | 'update' | 'help' | 'version'
 function parseArgs(argv) {
-  const out = { mode: 'menu', port: null, browser: true, tray: true, autostart: null };
+  const out = { mode: 'menu', port: null, browser: true, tray: true, autostart: null, yes: false };
   const args = Array.isArray(argv) ? argv.slice() : [];
   for (let i = 0; i < args.length; i++) {
     const a = String(args[i]);
@@ -34,6 +36,8 @@ function parseArgs(argv) {
     else if (a === '--server' || a === '--terminal' || a === 'server' || a === 'terminal') out.mode = 'server';
     else if (a === '--settings' || a === 'settings') out.mode = 'settings';
     else if (a === '--reset-password' || a === 'reset-password') out.mode = 'reset-password';
+    else if (a === '--update' || a === 'update') out.mode = 'update';
+    else if (a === '--yes' || a === '-y') out.yes = true;
     else if (a === '--help' || a === '-h' || a === 'help') out.mode = 'help';
     else if (a === '--version' || a === '-v' || a === 'version') out.mode = 'version';
     else if (a === '--no-browser') out.browser = false;
@@ -91,6 +95,269 @@ function resetPassword(settingsFile) {
   return { reset: had };
 }
 
+/* ---------- update aplikasi (GitHub Releases) ---------- */
+
+function pidFilePath() {
+  return process.env.KYKLOO_PID_FILE ? path.resolve(process.env.KYKLOO_PID_FILE) : path.join(ROOT, 'kykloo.pid');
+}
+
+function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try { process.kill(n, 0); return true; }
+  catch (e) { return e && e.code === 'EPERM'; }
+}
+
+// readPidInfo() → { pid, port, host, version } bila server Kyklóo sedang berjalan (PID file valid).
+function readPidInfo() {
+  try {
+    const raw = fs.readFileSync(pidFilePath(), 'utf8').trim();
+    if (!raw) return null;
+    let info;
+    try { info = JSON.parse(raw); } catch (e) { info = { pid: Number(raw) }; }
+    const pid = Number(info && info.pid);
+    if (!Number.isInteger(pid) || pid <= 0 || !isPidAlive(pid)) return null;
+    return {
+      pid,
+      port: Number(info.port) || Number(process.env.PORT) || DEFAULT_PORT,
+      host: info.host || process.env.HOST || '127.0.0.1',
+      version: info.version || null
+    };
+  } catch (e) { return null; }
+}
+
+function updateRuntimeConfig() {
+  try { loadEnvFile(envFilePath()); } catch (e) { /* abaikan */ }
+  const rawEnabled = process.env.UPDATE_CHECK_ENABLED;
+  const enabled = rawEnabled === undefined || String(rawEnabled).trim() === ''
+    ? true
+    : ['1', 'true', 'yes', 'on'].includes(String(rawEnabled).trim().toLowerCase());
+  return {
+    enabled,
+    apiUrl: String(process.env.UPDATE_API_URL || 'https://api.github.com').trim().replace(/\/+$/, ''),
+    repo: String(process.env.UPDATE_REPO || 'MochRaipanBudiman/Kykloo-Proxy').trim(),
+    timeoutMs: Math.max(500, Number(process.env.UPDATE_CHECK_TIMEOUT_MS) || 8000)
+  };
+}
+
+// checkForUpdateCli — cek rilis terbaru; gagal jaringan tidak melempar error.
+async function checkForUpdateCli(opts = {}) {
+  const cfg = updateRuntimeConfig();
+  const currentVersion = updateLib.normalizeVersion(opts.currentVersion || PKG.version);
+  if (!cfg.enabled) {
+    return { enabled: false, currentVersion, latestVersion: null, updateAvailable: false, release: null, error: null };
+  }
+  try {
+    const release = await updateLib.fetchLatestRelease({
+      apiUrl: cfg.apiUrl,
+      repo: cfg.repo,
+      appVersion: currentVersion,
+      timeoutMs: Math.max(500, Number(opts.timeoutMs) || cfg.timeoutMs),
+      fetchImpl: opts.fetchImpl
+    });
+    return {
+      enabled: true,
+      currentVersion,
+      latestVersion: release.version,
+      updateAvailable: updateLib.isNewerVersion(release.version, currentVersion),
+      release,
+      error: null
+    };
+  } catch (e) {
+    return {
+      enabled: true,
+      currentVersion,
+      latestVersion: null,
+      updateAvailable: false,
+      release: null,
+      error: String(e && e.message || e)
+    };
+  }
+}
+
+function protectedPathsFor(root) {
+  const base = root || ROOT;
+  return [
+    process.env.POOLS_PATH ? path.resolve(process.env.POOLS_PATH) : path.join(base, 'pools.json'),
+    process.env.SETTINGS_PATH ? path.resolve(process.env.SETTINGS_PATH) : path.join(base, 'settings.json'),
+    process.env.USAGE_PATH ? path.resolve(process.env.USAGE_PATH) : path.join(base, 'usage.jsonl')
+  ];
+}
+
+function waitPidExit(pid, timeoutMs = 8000) {
+  const t0 = Date.now();
+  return new Promise((resolve) => {
+    const tick = () => {
+      if (!isPidAlive(pid)) return resolve(true);
+      if (Date.now() - t0 >= timeoutMs) return resolve(false);
+      setTimeout(tick, 120);
+    };
+    tick();
+  });
+}
+
+async function stopRunningServer(info) {
+  if (!info || !info.pid) return { stopped: false, forced: false };
+  if (!isPidAlive(info.pid)) return { stopped: true, forced: false };
+  try { process.kill(info.pid, 'SIGTERM'); } catch (e) { /* proses sudah hilang */ }
+  let dead = await waitPidExit(info.pid, 8000);
+  let forced = false;
+  if (!dead) {
+    try { process.kill(info.pid, 'SIGKILL'); forced = true; } catch (e) { /* abaikan */ }
+    dead = await waitPidExit(info.pid, 1500);
+  }
+  return { stopped: dead, forced };
+}
+
+// applyCliUpdate — pasang rilis dari terminal (stop server bila berjalan, update, restart).
+async function applyCliUpdate(opts = {}) {
+  const root = path.resolve(opts.root || ROOT);
+  const release = opts.release;
+  if (!release) throw new Error('info rilis tidak tersedia');
+  const currentVersion = updateLib.normalizeVersion(opts.currentVersion || PKG.version);
+  const log = typeof opts.onProgress === 'function'
+    ? opts.onProgress
+    : (p) => { if (p && p.message) console.log('  ' + p.message); };
+
+  let pidInfo = null;
+  let stoppedServer = false;
+  if (opts.stopServer !== false) {
+    pidInfo = readPidInfo();
+    if (pidInfo) {
+      log({ status: 'stopping', message: 'Menghentikan server yang berjalan (pid ' + pidInfo.pid + ')…' });
+      const st = await stopRunningServer(pidInfo);
+      if (!st.stopped) throw new Error('server masih berjalan (pid ' + pidInfo.pid + ') — hentikan dulu lalu coba lagi');
+      stoppedServer = true;
+    }
+  }
+
+  const restartServer = async () => {
+    if (!stoppedServer || opts.restartServer === false) return false;
+    const logFile = path.join(root, 'kykloo.log');
+    log({ status: 'restarting', message: 'Menjalankan ulang server…' });
+    const child = startServerBackground(pidInfo.port, logFile, Object.assign({}, opts, { root }));
+    const ready = await waitForServer(pidInfo.port, pidInfo.host, 15000);
+    if (!ready) console.log('Server belum siap setelah 15s — cek ' + logFile + ' (pid ' + child.pid + ').');
+    return ready;
+  };
+
+  try {
+    const result = await updateLib.applyRelease({
+      root,
+      release,
+      currentVersion,
+      protectedPaths: protectedPathsFor(root),
+      runInstall: opts.runInstall,
+      npmBin: opts.npmBin,
+      npmTimeoutMs: opts.npmTimeoutMs,
+      fetchImpl: opts.fetchImpl,
+      downloadTimeoutMs: opts.downloadTimeoutMs,
+      tmpRoot: opts.tmpRoot,
+      onProgress: log
+    });
+    let restarted = false;
+    if (stoppedServer) {
+      try { restarted = await restartServer(); }
+      catch (e) { console.log('Gagal menjalankan ulang server: ' + (e && e.message || e)); }
+    }
+    return Object.assign({}, result, { restarted, stoppedServer });
+  } catch (e) {
+    if (stoppedServer) {
+      console.log('Update gagal — menjalankan kembali server versi lama…');
+      try { await restartServer(); } catch (_) { /* upaya terbaik */ }
+    }
+    throw e;
+  }
+}
+
+function formatReleaseNotice(chk) {
+  const lines = [];
+  lines.push('Pembaruan Kyklóo tersedia: v' + chk.currentVersion + ' → v' + chk.latestVersion);
+  const rel = chk.release;
+  if (rel && rel.name && rel.name !== rel.tag) lines.push('  Rilis: ' + rel.name + (rel.publishedAt ? ' (' + String(rel.publishedAt).slice(0, 10) + ')' : ''));
+  if (rel && rel.url) lines.push('  Detail: ' + rel.url);
+  return lines.join('\n');
+}
+
+async function actionUpdate(opts = {}) {
+  const pre = opts.prechecked || await checkForUpdateCli({
+    timeoutMs: opts.checkTimeoutMs || 8000,
+    fetchImpl: opts.fetchImpl,
+    currentVersion: opts.currentVersion
+  });
+  if (!pre.enabled) {
+    console.log('Pengecekan update dinonaktifkan (UPDATE_CHECK_ENABLED=false).');
+    return { ok: false, disabled: true };
+  }
+  if (pre.error) {
+    console.error('Gagal cek update: ' + pre.error);
+    return { ok: false, error: pre.error };
+  }
+  if (!pre.updateAvailable) {
+    console.log('Kyklóo sudah versi terbaru (v' + pre.latestVersion + ').');
+    return { ok: true, upToDate: true, version: pre.latestVersion };
+  }
+  console.log(formatReleaseNotice(pre));
+  console.log('Data konfigurasi Anda (pools, settings, usage, .env) tidak akan ditimpa.');
+
+  let choice = opts.yes === true ? 'update' : null;
+  if (!choice) {
+    if (!process.stdin.isTTY || opts.interactive === false) {
+      console.log('Jalankan "kykloo update --yes" untuk memperbarui ke v' + pre.latestVersion + '.');
+      return { ok: false, updateAvailable: true, nonInteractive: true, latestVersion: pre.latestVersion };
+    }
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    const ans = await new Promise((res) => rl.question('Pilih [1=Update, 2=Nanti] (Enter=Nanti): ', (a) => res(String(a || '').trim())));
+    rl.close();
+    choice = (ans === '1' || /^u(?:pdate)?$/i.test(ans) || /^y(?:es)?$/i.test(ans)) ? 'update' : 'nanti';
+  }
+  if (choice !== 'update') {
+    console.log('Update ditunda. Jalankan "kykloo update" kapan saja.');
+    return { ok: true, deferred: true, updateAvailable: true, latestVersion: pre.latestVersion };
+  }
+
+  console.log('\nMemperbarui Kyklóo ke v' + pre.latestVersion + '…');
+  try {
+    const result = await applyCliUpdate({
+      root: opts.root,
+      release: pre.release,
+      currentVersion: pre.currentVersion,
+      stopServer: opts.stopServer,
+      restartServer: opts.restartServer,
+      runInstall: opts.runInstall,
+      npmBin: opts.npmBin,
+      npmTimeoutMs: opts.npmTimeoutMs,
+      fetchImpl: opts.fetchImpl,
+      downloadTimeoutMs: opts.downloadTimeoutMs,
+      tmpRoot: opts.tmpRoot,
+      tray: opts.tray,
+      onProgress: opts.onProgress || ((p) => { if (p && p.message) console.log('  ' + p.message); })
+    });
+    console.log('\nBerhasil diperbarui ke v' + result.toVersion + ' (' + result.updatedFiles + ' file).');
+    if (result.protectedFiles) console.log('Data user dilindungi & diverifikasi: ' + result.protectedFiles + ' file tidak berubah.');
+    if (!result.restarted) {
+      const stillRunning = readPidInfo();
+      if (stillRunning) console.log('Server yang berjalan perlu di-restart agar versi baru aktif.');
+      else console.log('Server belum berjalan — jalankan "kykloo" atau "kykloo --dashboard".');
+    }
+    return { ok: true, updated: true, result };
+  } catch (e) {
+    console.error('\nUpdate gagal: ' + (e && e.message || e));
+    console.error('Data konfigurasi Anda tidak berubah — periksa pesan di atas lalu coba lagi.');
+    return { ok: false, error: String(e && e.message || e) };
+  }
+}
+
+// One-line notice untuk mode --dashboard / --server (tanpa prompt).
+async function announceUpdateOneLine(opts = {}) {
+  if (opts.checkUpdate === false) return null;
+  const chk = await checkForUpdateCli({ timeoutMs: 1500, fetchImpl: opts.fetchImpl, currentVersion: opts.currentVersion });
+  if (chk.enabled && chk.updateAvailable) {
+    console.log('Pembaruan tersedia: v' + chk.currentVersion + ' → v' + chk.latestVersion + ' — jalankan "kykloo update" untuk memperbarui.');
+  }
+  return chk;
+}
+
 /* ---------- server: cek / jalankan ---------- */
 
 function healthCheck(port, host, timeoutMs = 1500) {
@@ -128,8 +395,10 @@ function serverEnv(port, opts = {}) {
 // startServerBackground — server detached, log ke file; launcher boleh exit.
 // Server pemilik tray desktop (bukan launcher) agar ikon tetap ada setelah launcher keluar.
 function startServerBackground(port, logFile, opts = {}) {
-  const child = spawn(process.execPath, [SERVER_JS], {
-    cwd: ROOT,
+  const root = (opts && opts.root) ? path.resolve(opts.root) : ROOT;
+  const serverJs = path.join(root, 'server.js');
+  const child = spawn(process.execPath, [serverJs], {
+    cwd: root,
     env: serverEnv(port, opts),
     detached: true,
     windowsHide: true,
@@ -141,8 +410,10 @@ function startServerBackground(port, logFile, opts = {}) {
 
 // startServerForeground — server di foreground (log ke terminal, Ctrl+C stop).
 function startServerForeground(port, opts = {}) {
-  const child = spawn(process.execPath, [SERVER_JS], {
-    cwd: ROOT,
+  const root = (opts && opts.root) ? path.resolve(opts.root) : ROOT;
+  const serverJs = path.join(root, 'server.js');
+  const child = spawn(process.execPath, [serverJs], {
+    cwd: root,
     env: serverEnv(port, opts),
     stdio: 'inherit'
   });
@@ -304,22 +575,45 @@ function printHelp() {
     '  --settings       Settings — ubah port / key-health / autostart (tersimpan di .env)\n' +
     '  --autostart      on | off | status — jalankan otomatis saat device start\n' +
     '  --reset-password Hapus password dashboard (gate setup muncul lagi)\n' +
+    '  update           Cek & pasang update terbaru dari GitHub (data user aman)\n' +
     '\n' +
     'Opsi:\n' +
     '  --port <n>       Port server untuk run ini (default .env/' + DEFAULT_PORT + ')\n' +
     '  --no-browser     Jangan buka browser otomatis\n' +
     '  --no-tray        Jangan pasang tray desktop\n' +
+    '  --yes, -y        Untuk `kykloo update`: langsung pasang tanpa konfirmasi\n' +
     '  --help           Bantuan ini\n' +
     '  --version        Versi Kyklóo\n');
 }
 
 /* ---------- menu interaktif ---------- */
 
-async function interactiveMenu() {
+async function interactiveMenu(opts = {}) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const ask = (q) => new Promise((res) => rl.question(q, (a) => res(String(a || '').trim())));
   console.log('Kyklóo Proxy v' + PKG.version + '\n');
+  let updateChecked = opts.checkUpdate === false;
   for (;;) {
+    if (!updateChecked) {
+      updateChecked = true;
+      const chk = await checkForUpdateCli({
+        timeoutMs: opts.checkTimeoutMs || 2500,
+        fetchImpl: opts.fetchImpl,
+        currentVersion: opts.currentVersion
+      });
+      if (chk.enabled && chk.updateAvailable) {
+        console.log(formatReleaseNotice(chk));
+        console.log('  1) Update sekarang');
+        console.log('  2) Nanti');
+        const u = await ask('Pilih [1-2, Enter=2]: ');
+        if (u === '1' || /^u(?:pdate)?$/i.test(u) || /^y(?:es)?$/i.test(u)) {
+          rl.close();
+          await actionUpdate(Object.assign({}, opts, { yes: true, prechecked: chk }));
+          return null;
+        }
+        console.log('Update ditunda — jalankan "kykloo update" kapan saja.\n');
+      }
+    }
     console.log('  1) Dashboard  — buka browser + server (Enter)');
     console.log('  2) Terminal   — server di foreground (log terminal)');
     console.log('  3) Settings   — port / key-health / autostart');
@@ -346,8 +640,9 @@ async function main(argv) {
   switch (opts.mode) {
     case 'help': printHelp(); return 0;
     case 'version': console.log(PKG.version); return 0;
-    case 'dashboard': await actionDashboard(opts); return 0;
-    case 'server': actionServer(opts); return 0;
+    case 'update': await actionUpdate(opts); return 0;
+    case 'dashboard': await actionDashboard(opts); await announceUpdateOneLine(opts); return 0;
+    case 'server': await announceUpdateOneLine(opts); actionServer(opts); return 0;
     case 'settings': await actionSettings(opts); return 0;
     case 'autostart': actionAutostart(opts.autostart, opts); return 0;
     case 'reset-password': actionResetPassword(); return 0;
@@ -355,9 +650,10 @@ async function main(argv) {
       if (!process.stdin.isTTY) {
         // Non-interaktif (pipe/CI): default = dashboard sekali jalan.
         await actionDashboard(opts);
+        await announceUpdateOneLine(opts);
         return 0;
       }
-      const mode = await interactiveMenu();
+      const mode = await interactiveMenu(opts);
       if (!mode) return 0;
       if (mode === 'dashboard') await actionDashboard(opts);
       if (mode === 'server') actionServer(opts);
@@ -376,6 +672,8 @@ if (require.main === module) {
 module.exports = {
   parseArgs, updateEnvFile, resetPassword, healthCheck, waitForServer,
   openBrowser, startServerBackground, startServerForeground,
+  pidFilePath, readPidInfo, checkForUpdateCli, applyCliUpdate, actionUpdate,
+  announceUpdateOneLine, formatReleaseNotice, protectedPathsFor,
   actionDashboard, actionServer, actionSettings, actionAutostart, actionResetPassword,
   interactiveMenu, main, SERVER_JS, ROOT
 };

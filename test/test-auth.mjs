@@ -125,6 +125,8 @@ function baseEnv(overrides = {}) {
     USAGE_PATH: join(SANDBOX, 'usage.jsonl'),
     KEY_HEALTH_ENABLED: 'false',
     KYKLOO_NO_TRAY: '1',
+    UPDATE_CHECK_ENABLED: 'false',
+    KYKLOO_PID_FILE: join(SANDBOX, 'kykloo.pid'),
     ...overrides
   };
 }

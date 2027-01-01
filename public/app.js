@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const state = { providers: [], pools: [], poolQuery: '', sources: [], modelSources: null, tab: 'pools', cli: null, revealToken: false, revealTokens: {}, jsonTarget: 'kilo', testResults: {}, clients: null, stats: null, monPools: {}, monRange: 'today', monLoading: false, monSeq: 0, connPool: null };
+const state = { providers: [], pools: [], poolQuery: '', sources: [], modelSources: null, tab: 'pools', cli: null, revealToken: false, revealTokens: {}, jsonTarget: 'kilo', testResults: {}, clients: null, stats: null, monPools: {}, monRange: 'today', monLoading: false, monSeq: 0, connPool: null, update: null, updateSse: null, updatePollTimer: null, updateFallbackTimer: null, updateRestartTimer: null, updateRestartTries: 0, updateApplying: false, updateDialogErrorShown: false };
 const MOBILE_BP = 900;
 let openDrawerEl = null;
 let lastTrigger = null;
@@ -2911,3 +2911,363 @@ function renderTopbarStats(){
 }
 setInterval(renderTopbarStats, 2500);
 renderTopbarStats();
+
+/* ============================================================
+   MODUL UPDATE APLIKASI (GitHub Releases)
+   ============================================================ */
+const UPDATE_PROGRESS = { idle: 0, downloading: 15, extracting: 42, applying: 68, restarting: 88, done: 100, error: 100 };
+function updateVersionText(v){
+  return 'v' + String(v == null ? '' : v).replace(/^v/i, '');
+}
+function updateSameVersion(a, b){
+  return String(a == null ? '' : a).replace(/^v/i, '') === String(b == null ? '' : b).replace(/^v/i, '');
+}
+function getSkippedUpdate(){
+  try{ return localStorage.getItem('kykloo-skip-update') || ''; }catch(e){ return ''; }
+}
+function setSkippedUpdate(v){
+  try{
+    if(v) localStorage.setItem('kykloo-skip-update', String(v).replace(/^v/i, ''));
+    else localStorage.removeItem('kykloo-skip-update');
+  }catch(e){}
+}
+function isUpdateRunningStatus(status){
+  return ['downloading', 'extracting', 'applying', 'restarting'].includes(status);
+}
+
+function renderUpdateSettings(s){
+  s = s || {};
+  const cur = $('settings-update-current');
+  const lat = $('settings-update-latest');
+  const st = $('settings-update-status');
+  if(cur) cur.textContent = s.currentVersion ? updateVersionText(s.currentVersion) : 'v…';
+  if(lat) lat.textContent = s.checking ? 'memeriksa…' : (s.latestVersion ? updateVersionText(s.latestVersion) : '—');
+  if(st){
+    let text = 'Belum dicek';
+    let cls = 'dim';
+    if(!s.enabled){ text = 'Pengecekan dinonaktifkan (UPDATE_CHECK_ENABLED=false)'; cls = 'dim'; }
+    else if(s.checking){ text = 'Memeriksa rilis terbaru…'; cls = 'dim'; }
+    else if(s.updateAvailable && s.release){
+      text = 'Pembaruan tersedia' + (s.checkedAt ? ' · dicek ' + relTime(new Date(s.checkedAt).getTime()) : '');
+      cls = '';
+    } else if(s.latestVersion){
+      text = 'Sudah versi terbaru' + (s.checkedAt ? ' · dicek ' + relTime(new Date(s.checkedAt).getTime()) : '');
+      cls = 'dim';
+    } else if(s.error){ text = 'Gagal cek: ' + s.error; cls = 'err'; }
+    st.textContent = text;
+    st.className = cls;
+    st.title = s.error || text;
+  }
+  const chk = $('settings-update-check');
+  if(chk){
+    chk.disabled = !!s.checking || !s.enabled || state.updateApplying;
+    chk.textContent = s.checking ? 'Memeriksa…' : 'Cek Sekarang';
+  }
+  const applyBtn = $('settings-update-apply');
+  if(applyBtn){
+    const hasUpdate = !!(s.updateAvailable && s.release);
+    applyBtn.hidden = !hasUpdate;
+    applyBtn.disabled = !!state.updateApplying || !s.enabled || !!s.checking;
+    if(s.latestVersion) applyBtn.textContent = 'Update ke ' + updateVersionText(s.latestVersion);
+  }
+  const rel = $('settings-update-release');
+  if(rel){
+    const url = s.release && s.release.url;
+    if(url && (s.updateAvailable || s.latestVersion)){ rel.href = url; rel.hidden = false; }
+    else rel.hidden = true;
+  }
+}
+
+function renderUpdateUI(st){
+  const s = st || state.update || {};
+  const available = !!(s.updateAvailable && s.release && s.latestVersion);
+  // Versi aktual dari server di sidebar.
+  const verEl = $('sidebar-ver');
+  if(verEl){
+    const cur = s.currentVersion ? updateVersionText(s.currentVersion) : 'v…';
+    verEl.textContent = cur + (available ? ' ↑' : '');
+    verEl.classList.toggle('has-update', available);
+    verEl.title = available
+      ? 'Versi terpasang ' + cur + ' — pembaruan ' + updateVersionText(s.latestVersion) + ' tersedia'
+      : 'Versi terpasang ' + cur;
+  }
+  // Banner: disembunyikan per versi saat user memilih "Nanti".
+  const banner = $('update-banner');
+  if(banner){
+    const skipped = available && updateSameVersion(getSkippedUpdate(), s.latestVersion);
+    const running = !!(s.apply && isUpdateRunningStatus(s.apply.status));
+    const show = available && !skipped && !state.updateApplying && !running;
+    banner.hidden = !show;
+    if(show){
+      const vEl = $('update-banner-version');
+      if(vEl) vEl.textContent = updateVersionText(s.latestVersion);
+      const sub = $('update-banner-sub');
+      if(sub){
+        let txt = 'Terpasang ' + updateVersionText(s.currentVersion || '?');
+        if(s.release && s.release.publishedAt) txt += ' · rilis ' + String(s.release.publishedAt).slice(0, 10);
+        txt += ' · data konfigurasi Anda tetap aman.';
+        sub.textContent = txt;
+      }
+      const now = $('update-banner-now');
+      if(now){ now.disabled = false; now.textContent = 'Update ke ' + updateVersionText(s.latestVersion); }
+      const later = $('update-banner-later');
+      if(later) later.disabled = false;
+      const rel = $('update-banner-release');
+      if(rel){
+        if(s.release && s.release.url){ rel.href = s.release.url; rel.hidden = false; }
+        else rel.hidden = true;
+      }
+    }
+  }
+  renderUpdateSettings(s);
+}
+
+function setUpdateDialog(status, message, showActions){
+  const dlg = $('update-dialog');
+  if(!dlg) return;
+  const title = $('update-dialog-title');
+  const msg = $('update-dialog-msg');
+  const bar = $('update-progress-bar');
+  const prog = $('update-progress');
+  const icon = $('update-dialog-icon');
+  const actions = $('update-dialog-actions');
+  const retry = $('update-dialog-retry');
+  const note = dlg.querySelector('.update-dialog-note');
+  const isError = status === 'error';
+  const running = isUpdateRunningStatus(status);
+  dlg.classList.toggle('is-error', isError);
+  if(title) title.textContent = isError ? 'Update gagal' : (status === 'restarting' ? 'Memulai ulang server' : (status === 'done' ? 'Update selesai' : 'Memperbarui Kyklóo'));
+  if(msg) msg.textContent = message || '';
+  const pct = UPDATE_PROGRESS[status] === undefined ? 0 : UPDATE_PROGRESS[status];
+  if(bar) bar.style.width = pct + '%';
+  if(prog) prog.setAttribute('aria-valuenow', String(pct));
+  if(icon){
+    icon.textContent = isError ? '!' : (status === 'done' ? '✓' : '↑');
+    icon.classList.toggle('spin', running);
+  }
+  if(actions) actions.hidden = !showActions;
+  if(retry){
+    const canRetry = isError && !!(state.update && state.update.updateAvailable && state.update.release);
+    retry.hidden = !canRetry;
+  }
+  if(note) note.hidden = isError;
+}
+
+function openUpdateDialog(){
+  const dlg = $('update-dialog');
+  if(dlg && !dlg.open){
+    try{ dlg.showModal(); }catch(e){ dlg.setAttribute('open', ''); }
+  }
+}
+
+function startUpdateRestartWatch(target){
+  if(!target || state.updateRestartTimer) return;
+  const targetV = String(target).replace(/^v/i, '');
+  state.updateRestartTries = 0;
+  state.updateRestartTimer = setInterval(async () => {
+    state.updateRestartTries++;
+    if(state.updateRestartTries > 60){
+      clearInterval(state.updateRestartTimer);
+      state.updateRestartTimer = null;
+      state.updateApplying = false;
+      setUpdateDialog('error', 'Server belum kembali dengan versi baru setelah 60 detik. Coba muat ulang halaman atau cek kykloo.log.', true);
+      renderUpdateUI(state.update);
+      return;
+    }
+    try{
+      const res = await fetch('/health', { cache: 'no-store' });
+      let d = null;
+      try{ d = await res.json(); }catch(e){ /* bukan JSON */ }
+      if(d && d.version && updateSameVersion(d.version, targetV)){
+        clearInterval(state.updateRestartTimer);
+        state.updateRestartTimer = null;
+        state.updateApplying = false;
+        setUpdateDialog('done', 'Update ke ' + updateVersionText(targetV) + ' berhasil. Memuat ulang dashboard…', false);
+        toast('Update ke ' + updateVersionText(targetV) + ' berhasil.', 'ok');
+        setTimeout(() => { try{ window.location.reload(); }catch(e){} }, 900);
+      }
+    }catch(e){ /* server sedang restart */ }
+  }, 1000);
+}
+
+function handleUpdateApplyState(apply){
+  if(!apply || apply.status === 'idle') return;
+  const dlg = $('update-dialog');
+  if(isUpdateRunningStatus(apply.status)){
+    state.updateApplying = true;
+    state.updateDialogErrorShown = false;
+    openUpdateDialog();
+    setUpdateDialog(apply.status, apply.message || 'Memproses pembaruan…', false);
+    if(apply.status === 'restarting') startUpdateRestartWatch(apply.version);
+    return;
+  }
+  if(apply.status === 'done'){
+    state.updateApplying = true;
+    openUpdateDialog();
+    setUpdateDialog('done', apply.message || 'Update selesai. Memuat ulang dashboard…', false);
+    startUpdateRestartWatch(apply.version);
+    return;
+  }
+  if(apply.status === 'error'){
+    state.updateApplying = false;
+    if(!state.updateDialogErrorShown){
+      state.updateDialogErrorShown = true;
+      openUpdateDialog();
+      setUpdateDialog('error', apply.error || apply.message || 'Update gagal.', true);
+    }
+    renderUpdateUI(state.update);
+    if(dlg && !dlg.open) openUpdateDialog();
+  }
+}
+
+function handleUpdateState(st){
+  if(!st) return;
+  state.update = st;
+  if(st.apply && st.apply.status === 'error' && state.updateApplying) state.updateApplying = false;
+  renderUpdateUI(st);
+  handleUpdateApplyState(st.apply);
+}
+
+async function requestUpdateApply(version){
+  if(state.updateApplying) return;
+  const target = version || (state.update && state.update.latestVersion);
+  if(!target) return;
+  state.updateApplying = true;
+  state.updateDialogErrorShown = false;
+  setSkippedUpdate('');
+  renderUpdateUI(state.update || {});
+  openUpdateDialog();
+  setUpdateDialog('downloading', 'Mengirim permintaan update ke server…', false);
+  const bar = $('update-progress-bar');
+  if(bar) bar.style.width = '5%';
+  try{
+    const d = await apiFetch('/api/update/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: target })
+    });
+    if(d && d.apply) handleUpdateApplyState(d.apply);
+  }catch(e){
+    state.updateApplying = false;
+    state.updateDialogErrorShown = true;
+    openUpdateDialog();
+    setUpdateDialog('error', e.message || 'Permintaan update gagal.', true);
+    renderUpdateUI(state.update);
+    toast('Update gagal: ' + (e.message || e), 'error');
+  }
+}
+
+async function checkUpdateNow(){
+  const btn = $('settings-update-check');
+  if(btn){ btn.disabled = true; btn.textContent = 'Memeriksa…'; }
+  const prev = state.update || {};
+  if(prev.currentVersion) renderUpdateUI(Object.assign({}, prev, { checking: true }));
+  try{
+    const st = await apiFetch('/api/update/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    if(st && st.updateAvailable) setSkippedUpdate('');
+    handleUpdateState(st);
+    if(st && st.updateAvailable) toast('Pembaruan ' + updateVersionText(st.latestVersion) + ' tersedia.', 'ok');
+    else if(st && st.error) toast('Cek update gagal: ' + st.error, 'error');
+    else toast('Kyklóo sudah versi terbaru.', 'ok');
+  }catch(e){
+    toast('Cek update gagal: ' + (e.message || e), 'error');
+    renderUpdateUI(state.update);
+  }finally{
+    renderUpdateSettings(state.update || {});
+  }
+}
+
+function wireUpdateListeners(){
+  const now = $('update-banner-now');
+  if(now) now.addEventListener('click', () => {
+    const v = state.update && state.update.latestVersion;
+    if(v) requestUpdateApply(v);
+  });
+  const later = $('update-banner-later');
+  if(later) later.addEventListener('click', () => {
+    const v = state.update && state.update.latestVersion;
+    if(!v) return;
+    setSkippedUpdate(v);
+    renderUpdateUI(state.update);
+    toast('Notifikasi update v' + String(v).replace(/^v/i, '') + ' disembunyikan. Anda bisa update lewat Settings.', 'ok');
+  });
+  const chk = $('settings-update-check');
+  if(chk) chk.addEventListener('click', checkUpdateNow);
+  const applyBtn = $('settings-update-apply');
+  if(applyBtn) applyBtn.addEventListener('click', () => {
+    const v = state.update && state.update.latestVersion;
+    if(v) requestUpdateApply(v);
+  });
+  const dlg = $('update-dialog');
+  if(dlg){
+    dlg.addEventListener('cancel', (e) => {
+      if(state.updateApplying) e.preventDefault();
+    });
+  }
+  const closeBtn = $('update-dialog-close');
+  if(closeBtn) closeBtn.addEventListener('click', () => {
+    if(state.updateApplying) return;
+    const d = $('update-dialog');
+    if(d && d.open) d.close();
+  });
+  const retry = $('update-dialog-retry');
+  if(retry) retry.addEventListener('click', () => {
+    const v = state.update && state.update.latestVersion;
+    if(v) requestUpdateApply(v);
+  });
+}
+
+async function pollUpdateState(showErrors){
+  if(state.updateApplying) return;
+  try{
+    const st = await apiFetch('/api/update');
+    if(st && st.currentVersion) handleUpdateState(st);
+  }catch(e){
+    if(showErrors) toast('Gagal memuat status update: ' + (e.message || e), 'error');
+  }
+}
+
+function startUpdateFallbackPolling(){
+  if(state.updateFallbackTimer) return;
+  pollUpdateState(false);
+  state.updateFallbackTimer = setInterval(() => { pollUpdateState(false); }, 20000);
+}
+
+function connectUpdateEvents(){
+  if(state.updateSse || typeof EventSource === 'undefined'){
+    if(typeof EventSource === 'undefined') startUpdateFallbackPolling();
+    return;
+  }
+  try{
+    const es = new EventSource('/api/update/events');
+    state.updateSse = es;
+    let errors = 0;
+    es.onopen = () => { errors = 0; };
+    es.addEventListener('update', (ev) => {
+      try{
+        const st = JSON.parse(ev.data);
+        if(st && st.currentVersion) handleUpdateState(st);
+      }catch(e){ /* payload tidak valid */ }
+    });
+    es.onerror = () => {
+      errors++;
+      if(es.readyState === 2 || errors >= 2) startUpdateFallbackPolling();
+    };
+  }catch(e){
+    startUpdateFallbackPolling();
+  }
+}
+
+async function initUpdateUI(){
+  wireUpdateListeners();
+  await pollUpdateState(false);
+  connectUpdateEvents();
+  if(state.updatePollTimer) clearInterval(state.updatePollTimer);
+  // Polling ringan sebagai cadangan jaring-jaring SSE.
+  state.updatePollTimer = setInterval(() => { pollUpdateState(false); }, 120000);
+}
+initUpdateUI();

@@ -1,6 +1,6 @@
 {
   "name": "kykloo",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Dashboard + gateway key-pool OpenAI-compatible: rotasi API key round-robin, fallback otomatis, deteksi CLI otomatis, token per CLI, monitoring token & latensi",
   "main": "server.js",
   "bin": {
@@ -10,12 +10,13 @@
     "start": "node server.js",
     "proxy": "node proxy.js",
     "dev": "node server.js",
-    "test": "node test/test-usage.mjs && node test/test-units.mjs && node test/test-app.mjs && node test/test-proxy.mjs && node test/test-quick-connect.mjs && node test/test-auth.mjs && node test/test-launcher.mjs && node test/test-prod.mjs",
+    "test": "node test/test-usage.mjs && node test/test-units.mjs && node test/test-app.mjs && node test/test-proxy.mjs && node test/test-quick-connect.mjs && node test/test-auth.mjs && node test/test-launcher.mjs && node test/test-update.mjs && node test/test-prod.mjs",
     "test:ui": "node test/uitest.mjs",
     "test:fluid": "node test/uitest-fluid.mjs",
     "test:prod": "node test/test-prod.mjs",
     "test:auth": "node test/test-auth.mjs",
-    "test:launcher": "node test/test-launcher.mjs"
+    "test:launcher": "node test/test-launcher.mjs",
+    "test:update": "node test/test-update.mjs"
   },
   "engines": {
     "node": ">=18"

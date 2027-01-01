@@ -168,7 +168,10 @@ const app = spawn(process.execPath, ['server.js'], {
     ATTEMPT_TIMEOUT_MS: '800',
     // key-health diuji terpisah di test-prod (instance H) supaya round berkala
     // tidak mengacaukan asersi cooldown di suite ini.
-    KEY_HEALTH_ENABLED: 'false'
+    KEY_HEALTH_ENABLED: 'false',
+    // Jangan memicu pengecekan update GitHub selama suite test.
+    UPDATE_CHECK_ENABLED: 'false',
+    KYKLOO_PID_FILE: SB + '/kykloo.pid'
   },
   stdio: ['ignore', 'pipe', 'pipe']
 });
@@ -631,7 +634,9 @@ async function spawnPub(port, extraEnv) {
     env: {
       ...process.env, HOME: sb, XDG_CONFIG_HOME: sb + '/xdg', PATH: sb + '/bin',
       KYKLOO_NO_TRAY: '1',
+      UPDATE_CHECK_ENABLED: 'false',
       PORT: String(port), POOLS_PATH: sb + '/pools.json', SETTINGS_PATH: sb + '/settings.json', USAGE_PATH: sb + '/usage.jsonl',
+      KYKLOO_PID_FILE: sb + '/kykloo.pid',
       ...extraEnv
     },
     stdio: ['ignore', 'pipe', 'pipe']

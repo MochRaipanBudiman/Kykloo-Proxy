@@ -2,6 +2,27 @@
 
 Riwayat versi per release (tag GitHub Release). Format ringkas: section per versi, bullet fitur utama.
 
+## [v0.5.4] — 2027-01-01
+
+### Ditambahkan
+- **Notifikasi update aplikasi** — server mengecek GitHub Releases di background (default tiap 24 jam, cache/throttle; gagal jaringan diam dan tidak mengganggu `/health`/`/v1`). Status tersedia di `GET /api/update` dan `GET /api/update/status`, cek manual `POST /api/update/check`, stream real-time `GET /api/update/events` (SSE), dan pasang update `POST /api/update/apply` — semuanya dilindungi auth dashboard.
+- **Update langsung dari dashboard** — banner "Pembaruan tersedia" dengan tombol **Update / Nanti / Lihat rilis**, modal progres (unduh → ekstrak → pasang → restart), kartu **Settings → Pembaruan Aplikasi** (versi terpasang, versi terbaru, cek sekarang, update), dan versi aktual server di sidebar. "Nanti" menyembunyikan banner per versi; badge tetap ada.
+- **Update dari terminal** — menu interaktif `kykloo` menawarkan Update/Nanti saat rilis baru tersedia; subcommand `kykloo update` (dan `--yes`) untuk update tanpa masuk menu; mode `--dashboard`/`--server` menampilkan one-line notice.
+- **Updater aman zero-dep** (`lib/update.js`) — semver ringan, unduh tarball rilis GitHub, ekstraksi tar.gz bawaan (zlib) dengan proteksi path traversal, pemasangan file atomik, `npm install --omit=dev` hanya bila dependency berubah.
+- **Perlindungan data user** — `pools.json`, `settings.json`, `usage.jsonl`, `.env`, backup, log, dan PID tidak pernah ditimpa; sebelum update file dilindungi di-backup + checksum SHA-256, diverifikasi setelah pemasangan, dan otomatis dipulihkan bila berubah. Bila update gagal, file kode lama di-rollback.
+- **Lock & hasil update** — lock `kykloo-update.lock` (anti update ganda, lock basi dibersihkan), hasil update di `kykloo-update-result.json`, PID file `kykloo.pid` untuk mendeteksi/menghentikan server yang berjalan dari CLI.
+- **Konfigurasi baru** — `UPDATE_CHECK_ENABLED`, `UPDATE_CHECK_INTERVAL_MS`, `UPDATE_CHECK_TIMEOUT_MS`, `UPDATE_API_URL`, `UPDATE_REPO` di `.env`/environment.
+- **OpenAPI** — path `/api/update`, `/api/update/status`, `/api/update/check`, `/api/update/apply`, `/api/update/events` beserta skema `UpdateState` dan `UpdateApplyRequest`.
+
+### Diubah
+- Launcher `kykloo` mendukung mode `update`, flag `--yes`, dan prompt Update/Nanti di menu interaktif.
+- `server.js` menulis `kykloo.pid` saat listen, memulai layanan update, serta menutup SSE update dan PID file saat restart/shutdown.
+
+### Test
+- `test-update`: 110 PASS, 0 FAIL — semver, `fetchLatestRelease` (mock GitHub), ekstraksi tar.gz + proteksi path traversal, `isProtectedRel`/`collectProtectedFiles`, `applyStagedUpdate` (data user byte-identical + rollback saat gagal), `applyRelease` end-to-end (termasuk `ALREADY_LATEST` dan versi tidak cocok), lock (aktif/basi), `createUpdateService` (check/throttle/apply/error/timer), launcher `checkForUpdateCli`/`actionUpdate --yes`/`readPidInfo`, dan integrasi server sungguhan (auth 401, SSE, apply 202 → restart → `/health` versi baru, data user utuh).
+- Semua spawn server test kini memakai `UPDATE_CHECK_ENABLED=false` + `KYKLOO_PID_FILE` sandbox agar tidak memicu cek GitHub / menulis PID di root proyek.
+- Total `npm test`: 593 PASS, 0 FAIL (usage 25, unit 36, app 242, proxy 14, quick-connect 6, auth 53, launcher 54, update 110, prod 53).
+
 ## [v0.5.3] — 2027-01-01
 
 ### Diubah
@@ -96,3 +117,4 @@ Riwayat versi per release (tag GitHub Release). Format ringkas: section per vers
 [v0.2.0]: https://github.com/MochRaipanBudiman/Kykloo-Proxy/releases/tag/v0.2.0
 [v0.5.2]: https://github.com/MochRaipanBudiman/Kykloo-Proxy/releases/tag/v0.5.2
 [v0.5.3]: https://github.com/MochRaipanBudiman/Kykloo-Proxy/releases/tag/v0.5.3
+[v0.5.4]: https://github.com/MochRaipanBudiman/Kykloo-Proxy/releases/tag/v0.5.4

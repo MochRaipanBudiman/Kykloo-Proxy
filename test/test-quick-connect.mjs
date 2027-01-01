@@ -52,7 +52,9 @@ async function startServer() {
       POOLS_PATH,
       SETTINGS_PATH,
       USAGE_PATH,
-      KYKLOO_NO_TRAY: '1'
+      KYKLOO_NO_TRAY: '1',
+      UPDATE_CHECK_ENABLED: 'false',
+      KYKLOO_PID_FILE: TEST_DIR + '/kykloo.pid'
     },
     stdio: ['ignore', 'pipe', 'pipe']
   });

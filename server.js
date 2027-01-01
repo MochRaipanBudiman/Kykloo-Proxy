@@ -14,6 +14,7 @@ const { createGateway, normalizeEndpoint } = require('./lib/gateway');
 const { createUsage } = require('./lib/usage');
 const openapi = require('./lib/openapi');
 const { loadConfig } = require('./lib/config');
+const { createUpdateService, normalizeVersion } = require('./lib/update');
 const { createLogger } = require('./lib/log');
 const { createRateLimiter } = require('./lib/ratelimit');
 const { createSecurityHeaders } = require('./lib/security');
@@ -37,6 +38,7 @@ const HOST = config.host;
 const POOLS_PATH = process.env.POOLS_PATH ? path.resolve(process.env.POOLS_PATH) : path.join(__dirname, 'pools.json');
 const SETTINGS_PATH = process.env.SETTINGS_PATH ? path.resolve(process.env.SETTINGS_PATH) : path.join(__dirname, 'settings.json');
 const USAGE_PATH = process.env.USAGE_PATH ? path.resolve(process.env.USAGE_PATH) : path.join(__dirname, 'usage.jsonl');
+const PID_FILE = process.env.KYKLOO_PID_FILE ? path.resolve(process.env.KYKLOO_PID_FILE) : path.join(__dirname, 'kykloo.pid');
 const TEST_TIMEOUT_MS = config.testTimeoutMs;
 const CLIENTS_CACHE_MS = 15 * 1000;
 const PROXY_PORT = Number(process.env.PROXY_PORT) || 4000;
@@ -52,6 +54,33 @@ const gateway = createGateway({ store, settings, usage });
 const { createAuth } = require('./lib/auth');
 const auth = createAuth(settings);
 const app = express();
+
+/* ---------------- notifikasi update aplikasi (GitHub Releases) ---------------- */
+const updateService = createUpdateService({
+  appVersion: APP_VERSION,
+  enabled: config.updateCheckEnabled,
+  intervalMs: config.updateCheckIntervalMs,
+  timeoutMs: config.updateCheckTimeoutMs,
+  apiUrl: config.updateApiUrl,
+  repo: config.updateRepo,
+  root: __dirname,
+  protectedPaths: [POOLS_PATH, SETTINGS_PATH, USAGE_PATH],
+  log
+});
+const updateSseClients = new Set();
+function sseWriteUpdate(res, data) {
+  try { res.write('event: update\ndata: ' + JSON.stringify(data) + '\n\n'); } catch (e) { /* koneksi putus */ }
+}
+function closeUpdateStreams() {
+  for (const client of updateSseClients) {
+    try { clearInterval(client.ping); } catch (e) { /* abaikan */ }
+    try { client.res.end(); } catch (e) { /* abaikan */ }
+  }
+  updateSseClients.clear();
+}
+updateService.subscribe((state) => {
+  for (const client of updateSseClients) sseWriteUpdate(client.res, state);
+});
 
 // Middleware produksi: JSON body → security headers → request log → rate limit.
 app.use(express.json({ limit: '25mb' }));
@@ -1329,6 +1358,67 @@ app.get('/api/stats', wrap((req, res) => {
   res.json(usage.stats({ range: String(req.query.range || 'today'), pricing: settings.pricingMap() }));
 }));
 
+/* ---------------- update aplikasi: status, cek, apply, SSE ---------------- */
+app.get('/api/update', wrap((req, res) => {
+  res.json(updateService.getState());
+}));
+app.get('/api/update/status', wrap((req, res) => {
+  res.json(updateService.getState());
+}));
+app.post('/api/update/check', wrap(async (req, res) => {
+  try {
+    const st = await updateService.checkManual();
+    res.json(st);
+  } catch (e) {
+    if (e && e.code === 'THROTTLED') {
+      return res.status(429).json({ error: { message: e.message, type: 'rate_limit_error', code: 'update_check_throttled' } });
+    }
+    throw e;
+  }
+}));
+app.post('/api/update/apply', wrap((req, res) => {
+  const st = updateService.getState();
+  if (updateService.isApplying()) {
+    return res.status(409).json({ error: { message: 'update sedang berjalan', type: 'invalid_request_error', code: 'update_busy' } });
+  }
+  if (!st.enabled) {
+    return res.status(409).json({ error: { message: 'pengecekan update dinonaktifkan (UPDATE_CHECK_ENABLED=false)', type: 'invalid_request_error', code: 'update_disabled' } });
+  }
+  if (!st.updateAvailable || !st.release) {
+    return res.status(409).json({ error: { message: 'tidak ada update yang tersedia', type: 'invalid_request_error', code: 'no_update' } });
+  }
+  const want = req.body && req.body.version;
+  if (want && normalizeVersion(want) !== st.latestVersion) {
+    return res.status(409).json({ error: { message: 'versi target tidak cocok dengan rilis terbaru v' + st.latestVersion, type: 'invalid_request_error', code: 'version_mismatch' } });
+  }
+  const job = updateService.applyUpdate({ version: st.latestVersion, onRestart: () => restartForUpdate() });
+  job.catch((e) => log.warn('update apply failed', { message: String(e && e.message || e) }));
+  const next = updateService.getState();
+  res.status(202).json({ ok: true, accepted: true, version: st.latestVersion, apply: next.apply });
+}));
+app.get('/api/update/events', (req, res) => {
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+  const client = { res, ping: null };
+  updateSseClients.add(client);
+  sseWriteUpdate(res, updateService.getState());
+  client.ping = setInterval(() => {
+    try { res.write(': ping\n\n'); } catch (e) { /* koneksi putus */ }
+  }, 25000);
+  if (client.ping && typeof client.ping.unref === 'function') client.ping.unref();
+  const cleanup = () => {
+    try { clearInterval(client.ping); } catch (e) { /* abaikan */ }
+    updateSseClients.delete(client);
+  };
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  res.on('error', cleanup);
+});
+
 /* ---------------- mount gateway & errors ---------------- */
 app.use('/v1', gateway.router);
 app.use('/api', (req, res) => bad(res, 404, 'endpoint API tidak ditemukan'));
@@ -1397,6 +1487,28 @@ function closeTray() {
   return Promise.resolve().then(() => h.close()).catch(() => {});
 }
 
+// PID file: dipakai launcher (`kykloo update`) untuk mendeteksi/menghentikan server yang berjalan.
+function writePidFile() {
+  try {
+    fs.writeFileSync(PID_FILE, JSON.stringify({
+      pid: process.pid,
+      host: HOST,
+      port: PORT,
+      version: APP_VERSION,
+      startedAt: new Date().toISOString()
+    }) + '\n');
+  } catch (e) { /* PID file bukan hal fatal */ }
+}
+function removePidFile() {
+  try {
+    const raw = fs.readFileSync(PID_FILE, 'utf8');
+    let owner = null;
+    try { owner = JSON.parse(raw).pid; } catch (e) { owner = null; }
+    if (owner && owner !== process.pid) return; // milik proses lain
+    fs.unlinkSync(PID_FILE);
+  } catch (e) { /* sudah tidak ada */ }
+}
+
 // Spawn ulang server detached setelah server lama menutup port.
 function spawnReplacement() {
   const script = process.argv[1] || __filename;
@@ -1418,25 +1530,48 @@ function spawnReplacement() {
   if (typeof out === 'number') { try { fs.closeSync(out); } catch (e) { /* abaikan */ } }
 }
 
-function restartFromTray() {
+function restartProcess(source, delayMs) {
   if (restarting || shuttingDown) return;
   restarting = true;
-  log.info('restart requested', { source: 'tray' });
+  log.info('restart requested', { source });
   const finish = () => {
+    removePidFile();
     spawnReplacement();
     process.exit(0);
   };
-  // Beri tray waktu menutup binary-nya, lalu tutup listener dan spawn pengganti.
-  const kicked = closeTray();
-  const afterCloseTray = () => {
+  const closeAndSpawn = () => {
+    closeUpdateStreams();
     try { if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections(); } catch (e) { /* abaikan */ }
     try { if (typeof server.closeAllConnections === 'function') server.closeAllConnections(); } catch (e) { /* abaikan */ }
     const force = setTimeout(finish, 5000);
     force.unref();
     server.close(() => { clearTimeout(force); finish(); });
   };
-  if (kicked && typeof kicked.then === 'function') kicked.then(afterCloseTray, afterCloseTray);
-  else afterCloseTray();
+  // Beri tray waktu menutup binary-nya, lalu tutup listener dan spawn pengganti.
+  const schedule = () => {
+    const kicked = closeTray();
+    if (delayMs > 0) {
+      const t = setTimeout(() => {
+        if (kicked && typeof kicked.then === 'function') kicked.then(closeAndSpawn, closeAndSpawn);
+        else closeAndSpawn();
+      }, delayMs);
+      if (t && typeof t.unref === 'function') t.unref();
+    } else if (kicked && typeof kicked.then === 'function') kicked.then(closeAndSpawn, closeAndSpawn);
+    else closeAndSpawn();
+  };
+  schedule();
+}
+
+function restartFromTray() {
+  restartProcess('tray', 0);
+}
+
+// Dipanggil setelah file update terpasang. Beri jeda singkat agar respons 202 + SSE
+// "restarting" terkirim ke dashboard sebelum koneksi ditutup dan proses diganti.
+function restartForUpdate() {
+  restartProcess('update', 600);
+  // Jangan resolve sampai proses keluar: status tetap "restarting" bagi klien.
+  return new Promise(() => {});
 }
 
 function startTray() {
@@ -1481,6 +1616,8 @@ function startTray() {
 }
 
 function onListen() {
+  writePidFile();
+  updateService.start();
   // Pastikan settings.json + token (default + per CLI) ada sejak awal.
   ensureClientTokens();
   const shownHost = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : (HOST.includes(':') ? `[${HOST}]` : HOST);
@@ -1527,6 +1664,9 @@ function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   log.info('shutdown started', { signal });
+  updateService.stop();
+  closeUpdateStreams();
+  removePidFile();
   const force = setTimeout(() => {
     log.warn('shutdown forced after 10s', { signal, reason: 'koneksi masih terbuka' });
     process.exit(0);

@@ -222,6 +222,7 @@ async function checkServerTrayDisabled(port, extraArgs, envExtra) {
     ...process.env, HOME: srvSb, XDG_CONFIG_HOME: join(srvSb, 'xdg'),
     PORT: String(port), POOLS_PATH: join(srvSb, 'pools.json'), SETTINGS_PATH: join(srvSb, 'settings.json'),
     USAGE_PATH: join(srvSb, 'usage.jsonl'), KEY_HEALTH_ENABLED: 'false',
+    UPDATE_CHECK_ENABLED: 'false', KYKLOO_PID_FILE: join(srvSb, 'kykloo.pid'),
     ...envExtra
   };
   if (!('KYKLOO_NO_TRAY' in envExtra)) delete env.KYKLOO_NO_TRAY;

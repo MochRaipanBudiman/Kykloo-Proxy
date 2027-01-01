@@ -9,6 +9,9 @@ usage.jsonl.1
 *.corrupt-*
 *.tmp-*
 *.log
+kykloo.pid
+kykloo-update-result.json
+kykloo-update.lock
 
 # env lokal (jangan commit; .env.example boleh)
 .env

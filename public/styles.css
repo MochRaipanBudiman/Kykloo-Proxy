@@ -41,7 +41,8 @@ body{display:grid;grid-template-columns:var(--sidebar-w) minmax(0,1fr);min-heigh
 .sidebar-logo{width:28px;height:28px;border-radius:7px;background:linear-gradient(135deg,var(--cyan),#189c7d);display:grid;place-items:center;color:#04120f;font-family:var(--mono);font-weight:700;font-size:11px;letter-spacing:.5px;flex:none}
 .sidebar-name{font-size:19px;font-weight:700;letter-spacing:-.5px;line-height:1}
 .sidebar-name .accent{color:var(--cyan)}
-.sidebar-ver{font-family:var(--mono);font-size:10px;font-weight:500;color:var(--muted);border:1px solid var(--line);padding:2px 6px;border-radius:99px;letter-spacing:.4px;margin-top:4px}
+.sidebar-ver{font-family:var(--mono);font-size:10px;font-weight:500;color:var(--muted);border:1px solid var(--line);padding:2px 6px;border-radius:99px;letter-spacing:.4px;margin-top:4px;display:inline-block}
+.sidebar-ver.has-update{color:var(--cyan);border-color:rgba(57,255,204,.5);background:var(--cyan-soft)}
 
 .sidebar-nav{display:flex;flex-direction:column;gap:2px;padding:14px 12px;flex:1;overflow-y:auto}
 .nav-item{display:flex;align-items:center;gap:10px;appearance:none;background:none;border:0;cursor:pointer;color:var(--muted);font-family:var(--sans);font-size:13px;font-weight:500;padding:10px 12px;border-radius:8px;text-align:left;transition:color .18s,background .18s;border-color:transparent;white-space:nowrap}
@@ -116,6 +117,7 @@ body{display:grid;grid-template-columns:var(--sidebar-w) minmax(0,1fr);min-heigh
 .fact dd{min-width:0;font-family:var(--mono);font-size:12px;color:var(--text)}
 .fact dd.ellipsis{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fact dd.dim{color:var(--dim)}
+.fact dd.err{color:var(--magenta)}
 .key-cell{display:flex;align-items:center;gap:8px;min-width:0}
 .key-cell .key-val{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;letter-spacing:.2px}
 .key-cell .btn{flex:none}
@@ -364,6 +366,28 @@ textarea{resize:vertical;min-height:120px}
 .split-workspace .col-right{grid-column:2}
 .provider-pills{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
 
+/* ==================== UPDATE APLIKASI ==================== */
+.update-banner{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 14px;margin-bottom:16px;border:1px solid rgba(57,255,204,.4);border-radius:12px;background:linear-gradient(90deg,rgba(57,255,204,.12),rgba(57,255,204,.04));box-shadow:0 14px 34px -24px rgba(57,255,204,.6)}
+.update-banner-icon{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;flex:none;background:var(--cyan);color:#04120f;font-family:var(--mono);font-weight:700;font-size:15px}
+.update-banner-body{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 220px}
+.update-banner-body strong{font-size:14px;font-weight:600;color:var(--text)}
+.update-banner-sub{font-family:var(--mono);font-size:11px;color:var(--muted);overflow-wrap:anywhere;line-height:1.5}
+.update-banner-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.update-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:2px}
+.update-dialog{width:min(92vw,480px)}
+.update-dialog-head{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.update-dialog-head h3{margin:0}
+.update-dialog-icon{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;flex:none;background:var(--cyan-soft);border:1px solid rgba(57,255,204,.45);color:var(--cyan);font-family:var(--mono);font-weight:700}
+.update-dialog-icon.spin{animation:updateSpin 1.4s linear infinite}
+@keyframes updateSpin{to{transform:rotate(360deg)}}
+.update-dialog p#update-dialog-msg{margin:0 0 12px;line-height:1.55;color:var(--text)}
+.update-dialog.is-error .update-dialog-icon{background:rgba(255,77,141,.12);border-color:rgba(255,77,141,.5);color:var(--magenta)}
+.update-dialog.is-error #update-dialog-msg{color:var(--magenta)}
+.update-progress{height:8px;border-radius:99px;background:var(--bg);border:1px solid var(--line);overflow:hidden;margin-bottom:12px}
+.update-progress span{display:block;height:100%;width:0%;background:linear-gradient(90deg,var(--cyan),#189c7d);border-radius:99px;transition:width .35s var(--ease)}
+.update-dialog.is-error .update-progress span{background:var(--magenta)}
+.update-dialog-note{font-family:var(--mono);font-size:11px;color:var(--muted);line-height:1.6}
+
 /* ==================== TOASTS ==================== */
 .toasts{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:100;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;width:min(92vw,460px)}
 .toast{pointer-events:auto;display:flex;align-items:center;gap:10px;width:100%;padding:11px 14px;border-radius:10px;border:1px solid var(--line-2);background:rgba(17,22,29,.97);font-family:var(--mono);font-size:11.5px;color:var(--text);box-shadow:0 18px 44px -18px rgba(0,0,0,.9);animation:toastIn .28s var(--ease) backwards;overflow-wrap:anywhere}
@@ -424,6 +448,9 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
   .key-health-grid{grid-template-columns:1fr}
   .routing-map{min-width:560px}
   .provider-pills{flex-direction:row;overflow-x:auto;flex-wrap:nowrap;padding-bottom:4px}
+  .update-banner{align-items:flex-start}
+  .update-banner-actions{width:100%}
+  .update-banner-actions .btn{flex:1 1 auto}
 
   /* Sidebar → bottom navigation bar (semua tab, scroll horizontal bila sempit) */
   .sidebar{position:fixed;left:0;right:0;bottom:0;top:auto;height:auto;border-right:0;border-top:1px solid var(--line);z-index:45;background:rgba(17,22,29,.97);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
