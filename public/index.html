@@ -106,8 +106,11 @@
               <h2 id="quickconnect-heading">⚡ Quick Connect</h2>
               <p class="pane-sub">Sambungkan API key dengan satu klik — pilih provider, isi key, pool otomatis dibuat.</p>
             </div>
+          <button type="button" class="qc-toggle" id="qc-toggle" data-act="qc-toggle" aria-expanded="false" aria-controls="quickconnect-presets">Buka</button>
           </div>
-          <div id="quickconnect-presets" class="qc-grid"></div>
+          <div class="qc-wrap">
+            <div id="quickconnect-presets" class="qc-grid collapsed"></div>
+          </div>
         </div>
       </div>
 
@@ -121,7 +124,6 @@
             </div>
             <div class="pane-actions">
               <button type="button" class="btn sm ghost" data-refresh="providers">↻ Muat ulang</button>
-              <button type="button" class="btn sm primary mobile-only" data-open="drawer-provider" aria-haspopup="dialog">+ Provider baru</button>
             </div>
           </div>
           <div id="list" class="stack"></div>
@@ -174,7 +176,6 @@
               <button type="button" class="btn sm ghost" id="btn-import-pools" title="Impor model pool dari file JSON">↑ Import</button>
               <input type="file" id="pool-import-file" accept=".json,application/json" hidden>
               <button type="button" class="btn sm ghost" data-refresh="pools">↻ Muat ulang</button>
-              <button type="button" class="btn sm primary mobile-only" data-open="drawer-pool" aria-haspopup="dialog">+ Model baru</button>
             </div>
           </div>
           <div class="endpoint-bar">

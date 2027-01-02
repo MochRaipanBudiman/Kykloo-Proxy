@@ -1,6 +1,15 @@
 const $ = (id) => document.getElementById(id);
+function svgIcon(kind){
+  const icons = {
+    alert:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>',
+    empty:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 12l2 2 4-4"/></svg>',
+    sparkle:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 16l-3.09 6.26L12 13l-3.09 6.26L6 16l-5-4.87L2 9.27l6.91-1.01L12 2z"/></svg>',
+    search:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>'
+  };
+  return icons[kind] || icons.empty;
+}
+let qcCollapsed = true;
 const state = { providers: [], pools: [], poolQuery: '', sources: [], modelSources: null, tab: 'pools', cli: null, revealToken: false, revealTokens: {}, jsonTarget: 'kilo', testResults: {}, clients: null, stats: null, monPools: {}, monRange: 'today', monLoading: false, monSeq: 0, connPool: null, update: null, updateSse: null, updatePollTimer: null, updateFallbackTimer: null, updateRestartTimer: null, updateRestartTries: 0, updateApplying: false, updateDialogErrorShown: false };
-const MOBILE_BP = 900;
 let openDrawerEl = null;
 let lastTrigger = null;
 
@@ -472,6 +481,8 @@ function activateTab(name, opts){
   const pt = $('page-title'), pm = $('page-meta');
   if(pt) pt.textContent = ti[0];
   if(pm) pm.textContent = ti[1];
+  // Mulai dari atas saat pindah tab (scroll tidak terbawa antar panel).
+  if(opts.scrollTop !== false) window.scrollTo({ top: 0 });
   if(opts.updateHash !== false && history.replaceState){
     history.replaceState(null, '', '#' + name);
   }
@@ -484,8 +495,7 @@ function activateTab(name, opts){
     if(!state.cli) loadCliInfo(); else renderSettingsToken();
     updateSettingsAuthStatus();
   }
-  // Tutup drawer mobile (bottom nav) setelah pindah tab.
-  document.body.classList.remove('nav-open');
+  // Tutup drawer yang masih terbuka saat pindah tab.
 }
 tabs.forEach(t => {
   t.addEventListener('click', () => {
@@ -535,9 +545,6 @@ $('backdrop').addEventListener('click', () => closeDrawer(true));
 document.addEventListener('keydown', (e) => {
   if(e.key === 'Escape' && openDrawerEl) closeDrawer(true);
 });
-window.addEventListener('resize', () => {
-  if(window.innerWidth > MOBILE_BP && openDrawerEl) closeDrawer(false);
-});
 
 /* ---------- providers ---------- */
 async function loadProviders(focusId){
@@ -550,7 +557,7 @@ async function loadProviders(focusId){
     $('badge-providers').textContent = '0';
     $('list').innerHTML = `
       <div class="empty error">
-        <div class="empty-ico" aria-hidden="true">!</div>
+        <div class="empty-ico" aria-hidden="true">${svgIcon('alert')}</div>
         <p>Gagal memuat provider.</p>
         <span>${esc(e.message)}</span>
       </div>`;
@@ -564,7 +571,7 @@ function renderProviders(focusId){
   if(!state.providers.length){
     el.innerHTML = `
       <div class="empty">
-        <div class="empty-ico" aria-hidden="true">◈</div>
+        <div class="empty-ico" aria-hidden="true">${svgIcon('empty')}</div>
         <p>Belum ada provider.</p>
         <span>Tambahkan provider pertama lewat formulir "Provider Baru".</span>
       </div>`;
@@ -820,7 +827,7 @@ async function loadPools(focusId){
     $('badge-pools').textContent = '0';
     $('pools').innerHTML = `
       <div class="empty error">
-        <div class="empty-ico" aria-hidden="true">!</div>
+        <div class="empty-ico" aria-hidden="true">${svgIcon('alert')}</div>
         <p>Gagal memuat model pool.</p>
         <span>${esc(e.message)}</span>
       </div>`;
@@ -837,7 +844,7 @@ function renderPools(focusId){
   if(!state.pools.length){
     el.innerHTML = `
       <div class="empty">
-        <div class="empty-ico" aria-hidden="true">✧</div>
+        <div class="empty-ico" aria-hidden="true">${svgIcon('sparkle')}</div>
         <p>Belum ada model pool.</p>
         <span>Tambahkan nama model, Base URL provider, dan minimal satu API key. Pool = satu atau lebih model yang dibaca CLI — satu set API key dipakai bersama.</span>
       </div>
@@ -867,7 +874,7 @@ function renderPools(focusId){
   if(!visible.length){
     el.innerHTML = `
       <div class="empty">
-        <div class="empty-ico" aria-hidden="true">⌕</div>
+        <div class="empty-ico" aria-hidden="true">${svgIcon('search')}</div>
         <p>Tidak ada pool yang cocok dengan "<span id="pool-q-echo"></span>"</p>
         <span>Coba kata kunci lain, atau kosongkan pencarian untuk melihat semua pool.</span>
         <button type="button" class="btn sm ghost" id="pool-search-clear" style="margin-top:12px">✕ Kosongkan pencarian</button>
@@ -1907,7 +1914,7 @@ async function loadMonitoring(silent){
     if(seq !== state.monSeq) return;
     $('mon-live-text').textContent = 'gagal memperbarui';
     if(!silent && !state.stats){
-      $('mon-kpi').innerHTML = `<div class="empty error" style="grid-column:1/-1"><div class="empty-ico" aria-hidden="true">!</div><p>Gagal memuat monitoring.</p><span>${esc(e.message)}</span></div>`;
+      $('mon-kpi').innerHTML = `<div class="empty error" style="grid-column:1/-1"><div class="empty-ico" aria-hidden="true">${svgIcon('alert')}</div><p>Gagal memuat monitoring.</p><span>${esc(e.message)}</span></div>`;
     }
     if(!silent) toast('Gagal memuat monitoring: ' + e.message, 'error');
   }finally{
@@ -2247,14 +2254,15 @@ async function loadQuickConnect(){
     quickConnectPresets = d.presets || [];
     renderQuickConnect();
   }catch(e){
-    $('quickconnect-presets').innerHTML = `<div class="empty error"><div class="empty-ico">!</div><p>Gagal memuat preset.</p><span>${esc(e.message)}</span></div>`;
+    $('quickconnect-presets').innerHTML = `<div class="empty error"><div class="empty-ico">${svgIcon('alert')}</div><p>Gagal memuat preset.</p><span>${esc(e.message)}</span></div>`;
   }
 }
 function renderQuickConnect(){
   const el = $('quickconnect-presets');
   if(!el) return;
+  if(qcCollapsed){ el.innerHTML = ''; return; }
   if(!quickConnectPresets.length){
-    el.innerHTML = '<div class="empty"><div class="empty-ico">◈</div><p>Belum ada preset.</p><span>Tambahkan provider lewat form di bawah.</span></div>';
+    el.innerHTML = '<div class="empty"><div class="empty-ico">' + svgIcon('empty') + '</div><p>Belum ada preset.</p><span>Tambahkan provider lewat form di bawah.</span></div>';
     return;
   }
   el.innerHTML = quickConnectPresets.map(p => `
@@ -2272,6 +2280,14 @@ function renderQuickConnect(){
     });
   });
 }
+$('qc-toggle').addEventListener('click', () => {
+  qcCollapsed = !qcCollapsed;
+  const btn = $('qc-toggle');
+  btn.setAttribute('aria-expanded', String(!qcCollapsed));
+  btn.textContent = qcCollapsed ? 'Buka' : 'Tutup';
+  renderQuickConnect();
+});
+
 let qcActivePreset = null;
 function openQuickConnectDialog(presetId){
   const preset = quickConnectPresets.find(p => p.id === presetId);
@@ -2350,7 +2366,7 @@ function renderKeyHealth(){
   if(!el) return;
   const pools = state.pools || [];
   if(!pools.length){
-    el.innerHTML = '<div class="empty"><div class="empty-ico">◈</div><p>Belum ada pool.</p><span>Tambahkan model pool untuk melihat kesehatan key.</span></div>';
+    el.innerHTML = '<div class="empty"><div class="empty-ico">' + svgIcon('empty') + '</div><p>Belum ada pool.</p><span>Tambahkan model pool untuk melihat kesehatan key.</span></div>';
     return;
   }
   const now = Date.now();
@@ -2440,7 +2456,7 @@ function renderPoolConnections(){
   if(!pools.length){
     chipsEl.innerHTML = '';
     metaEl.textContent = '';
-    el.innerHTML = '<div class="empty"><div class="empty-ico" aria-hidden="true">◈</div><p>Belum ada pool untuk ditampilkan.</p><span>Tambahkan model pool di tab Models &amp; Keys — routing map CLI → Pool → Model muncul di sini.</span></div>';
+    el.innerHTML = '<div class="empty"><div class="empty-ico" aria-hidden="true">' + svgIcon('empty') + '</div><p>Belum ada pool untuk ditampilkan.</p><span>Tambahkan model pool di tab Models &amp; Keys — routing map CLI → Pool → Model muncul di sini.</span></div>';
     return;
   }
   const stats = state.stats || {};
