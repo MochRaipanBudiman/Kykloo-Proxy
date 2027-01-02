@@ -2,7 +2,7 @@
 // Semua sandbox di /tmp/opencode/kykloo-update-test; data user (pools/settings/usage/.env)
 // diuji tetap byte-identical setelah update. Tidak menyentuh file proyek asli.
 import { spawn, spawnSync } from 'child_process';
-import { rmSync, mkdirSync, readFileSync, writeFileSync, existsSync, cpSync, symlinkSync } from 'fs';
+import { rmSync, mkdirSync, readFileSync, writeFileSync, existsSync, cpSync, symlinkSync, chmodSync } from 'fs';
 import { join } from 'path';
 import { createRequire } from 'module';
 import http from 'http';
@@ -192,6 +192,11 @@ log('\n--- U4: isProtectedRel + collectProtectedFiles ---');
   // node_modules sengaja tidak discan (dikelola npm install), sisanya harus tepat.
   const want = ['backups/pools.json.bak-20270101', 'data-custom.json', 'kykloo.log', 'pools.json', 'settings.json', 'usage.jsonl', '.env'].sort();
   assert(JSON.stringify(found) === JSON.stringify(want), 'U4f collectProtectedFiles tepat (tanpa server.js/lib/app.js/.env.example): ' + found.join(','));
+
+  // File runtime volatil: tetap dilindungi dari ditimpa rilis, tapi tidak diverifikasi checksum.
+  assert(upd.isVolatileRel('kykloo.log') && upd.isVolatileRel('logs/app.log') && upd.isVolatileRel('kykloo.pid'), 'U4g log/pid volatil');
+  assert(upd.isVolatileRel(upd.UPDATE_RESULT_FILE) && upd.isVolatileRel(upd.UPDATE_LOCK_FILE) && upd.isVolatileRel('.kykloo-update-tmp'), 'U4h lock/hasil update volatil');
+  assert(!upd.isVolatileRel('pools.json') && !upd.isVolatileRel('settings.json') && !upd.isVolatileRel('usage.jsonl') && !upd.isVolatileRel('.env') && !upd.isVolatileRel('package.json'), 'U4i data user & kode tidak volatil');
 }
 
 /* ============ Bag U5: applyStagedUpdate + rollback ============ */
@@ -312,6 +317,57 @@ log('\n--- U6: applyRelease ---');
   catch (e) { err = e; }
   assert(err && /versi rilis tidak cocok/.test(err.message), 'U6l package.json rilis ≠ versi target → error');
   assert(readFileSync(join(root, 'server.js'), 'utf8') === '// v0.5.0', 'U6m kegagalan tidak merusak file yang sudah terpasang');
+}
+
+/* ============ Bag U6b: log/pid berubah saat update tidak menggagalkan ============ */
+log('\n--- U6b: file runtime volatil tidak memicu PROTECTED_CHANGED ---');
+{
+  const root = join(SB, 'volatile-app');
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'kykloo', version: '0.4.0', dependencies: { express: '^4.19.2' } }, null, 2));
+  writeFileSync(join(root, 'server.js'), '// v0.4.0');
+  writeFileSync(join(root, 'pools.json'), '{"pools":{"keep":true}}');
+  writeFileSync(join(root, 'settings.json'), '{"tokens":{"default":"t"}}');
+  writeFileSync(join(root, 'usage.jsonl'), '{"t":1}\n');
+  writeFileSync(join(root, '.env'), 'PORT=27110\n');
+  writeFileSync(join(root, 'kykloo.log'), 'log awal\n');
+  const before = {
+    pools: readFileSync(join(root, 'pools.json')),
+    settings: readFileSync(join(root, 'settings.json')),
+    usage: readFileSync(join(root, 'usage.jsonl')),
+    env: readFileSync(join(root, '.env'))
+  };
+
+  const stage = join(SB, 'volatile-new');
+  mkdirSync(join(stage, 'lib'), { recursive: true });
+  // dependencies berubah → npm install dijalankan (titik saat server terus menulis log).
+  writeFileSync(join(stage, 'package.json'), JSON.stringify({ name: 'kykloo', version: '0.5.0', dependencies: { express: '^4.19.2', systray2: '^2.1.4' } }, null, 2));
+  writeFileSync(join(stage, 'server.js'), '// v0.5.0');
+  writeFileSync(join(stage, 'lib', 'baru.js'), '// baru');
+
+  // Fake npm: menulis ke kykloo.log seolah server mencatat progres update.
+  const fakeNpm = join(SB, 'fake-npm-volatile.sh');
+  const logPath = join(root, 'kykloo.log');
+  writeFileSync(fakeNpm, '#!/bin/sh\nprintf "log saat npm install\\n" >> "' + logPath + '"\nexit 0\n');
+  try { chmodSync(fakeNpm, 0o755); } catch (e) { /* abaikan */ }
+
+  let err = null;
+  let res = null;
+  try {
+    res = await upd.applyStagedUpdate({
+      root, stageDir: stage, targetVersion: '0.5.0', currentVersion: '0.4.0',
+      runInstall: true, npmBin: fakeNpm
+    });
+  } catch (e) { err = e; }
+
+  assert(!err, 'U6b1 log berubah selama update TIDAK menggagalkan update' + (err ? ': ' + err.message : ''));
+  assert(res && res.ok === true && res.depsChanged === true, 'U6b2 apply sukses dengan npm install');
+  assert(readFileSync(join(root, 'pools.json')).equals(before.pools), 'U6b3 pools.json tetap utuh');
+  assert(readFileSync(join(root, 'settings.json')).equals(before.settings), 'U6b4 settings.json tetap utuh');
+  assert(readFileSync(join(root, 'usage.jsonl')).equals(before.usage), 'U6b5 usage.jsonl tetap utuh');
+  assert(readFileSync(join(root, '.env')).equals(before.env), 'U6b6 .env tetap utuh');
+  assert(readFileSync(join(root, 'kykloo.log'), 'utf8').includes('log saat npm install'), 'U6b7 kykloo.log tidak dipulihkan/ditimpa');
+  assert(readFileSync(join(root, 'server.js'), 'utf8') === '// v0.5.0', 'U6b8 kode baru terpasang');
 }
 
 /* ============ Bag U7: lock ============ */

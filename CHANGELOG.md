@@ -15,13 +15,19 @@ Patch UI/UX: redesign dashboard ke gaya minimalis modern (desktop-first), tanpa 
 - **Mobile dihapus** — bottom-nav & bottom-sheet dibuang; layout desktop-only. Media query yang tersisa hanya merapikan grid di layar sempit.
 - **Detail kecil** — custom scrollbar tipis menyatu tema gelap, `::selection` cyan-soft, hierarki tipografi dipertegas (pane-head 21px vs card-title 16px), pindah tab auto-scroll ke atas.
 
+### Diperbaiki
+- **Update gagal: "data konfigurasi berubah saat update — dipulihkan otomatis: kykloo.log"** — file runtime volatil (`*.log`, `*.pid`, lock update, dan file hasil update) tidak lagi ikut diverifikasi checksum saat update. Server terus menulis log selama update berjalan, sehingga checksum `kykloo.log` berubah antara backup dan verifikasi dan update ditolak (`PROTECTED_CHANGED`). File-file ini tetap **tidak pernah ditimpa** rilis (masih dilindungi `isProtectedRel`); hanya verifikasi checksum yang dikecualikan.
+- Data user sesungguhnya (`pools.json`, `settings.json`, `usage.jsonl`, `.env`, `*.bak*`) **tetap diverifikasi byte-identical** sebelum dan sesudah pemasangan file — perlindungan tidak berkurang.
+- **Catatan upgrade dari versi lama** — updater yang menjalankan update adalah kode versi yang sedang terpasang. Bila update dashboard gagal dengan pesan di atas, jalankan sekali dari terminal: `kykloo update` (menghentikan server lebih dulu sehingga `kykloo.log` tidak berubah selama update, lalu menyalakan server kembali).
+
 ### Kompatibilitas Data
 - Tidak ada perubahan skema/format `pools.json`, `settings.json`, `usage.jsonl`, atau `.env` — versi lama tetap bisa dibaca tanpa migrasi.
-- Perubahan terbatas pada `public/styles.css`, `public/index.html`, `public/app.js` (rendering/UI saja); endpoint API, logika rotasi key, failover, cooldown, dan updater (`lib/update.js`) tidak disentuh.
+- Perubahan UI terbatas pada `public/styles.css`, `public/index.html`, `public/app.js` (rendering/UI saja); endpoint API, logika rotasi key, failover, dan cooldown tidak disentuh. `lib/update.js` hanya diperbaiki untuk mengecualikan verifikasi checksum file runtime volatil (log/pid/lock) — tidak ada perubahan cara data user dilindungi.
 - Jalur update (curl installer, `lib/update.js`, Docker, npm) tetap melindungi file data user via `PROTECTED_BASENAMES` + `protectedRelSet` — data pengguna tidak akan tertimpa saat upgrade dari v0.1.0 ke v0.1.1.
 
 ### Verifikasi
-- `npm test` lulus penuh (643 PASS, 0 FAIL) termasuk suite `test-update` (110 PASS) yang menguji proteksi data user & kompatibilitas JSON lintas versi.
+- `npm test` lulus penuh (654 PASS, 0 FAIL) termasuk `test-update` (121 PASS) yang menguji proteksi data user, kompatibilitas JSON lintas versi, serta regresi log volatil saat update (`U6b`).
+- Test unit `U4g–U4i` untuk `isVolatileRel` (log/pid/lock volatil; pools/settings/usage/.env/package.json tidak).
 - Screenshot headless Chrome 5 tab + login page sudah diverifikasi visual.
 
 ---
