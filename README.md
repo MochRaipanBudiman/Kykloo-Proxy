@@ -8,37 +8,9 @@ Gateway memutar API key secara round-robin per pool, dengan cooldown dan failove
 
 ## Tampilan Dashboard
 
-Begini tampilan dashboard Kyklóo Proxy — semua tab utama, tanpa perlu install dulu:
+Lihat alur penggunaan Kyklóo Proxy dengan data demo. Buka detail pool, lihat koneksi CLI, uji model langsung dari provider di Playground, lalu periksa trafiknya di Monitoring.
 
-### Models & Keys
-
-Kelola provider, pool model, dan API key; lihat endpoint gateway langsung di atas.
-
-![Models & Keys](docs/screenshots/dashboard-models-keys.png)
-
-### Pakai di CLI
-
-Hubungkan Kyklóo ke Kilo CLI / OpenCode dengan satu klik, plus token akses per CLI.
-
-![Pakai di CLI](docs/screenshots/dashboard-cli.png)
-
-### Usage / Analytics
-
-Monitoring token, latensi, failover, biaya estimasi, dan aktivitas terbaru per CLI.
-
-![Usage / Analytics](docs/screenshots/dashboard-monitor.png)
-
-### Playground
-
-Uji chat completion langsung dari dashboard tanpa keluar dari browser.
-
-![Playground](docs/screenshots/dashboard-playground.png)
-
-### Settings
-
-Konfigurasi server, password, pembaruan aplikasi, dan rollback.
-
-![Settings](docs/screenshots/dashboard-settings.png)
+![Demo dashboard Kyklóo Proxy yang memperlihatkan detail pool, koneksi CLI, uji model dari provider, dan Node Graph](docs/screenshots/dashboard-demo.gif)
 
 ## Install
 
