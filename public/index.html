@@ -128,10 +128,13 @@
           </div>
           <div id="list" class="stack"></div>
         </div>
-        <aside class="drawer" id="drawer-provider" aria-label="Form provider baru">
+        <aside class="drawer collapsed" id="drawer-provider" data-drawer="provider" aria-label="Form provider baru">
           <div class="drawer-head">
-            <h3>Provider Baru</h3>
-            <button type="button" class="icon-btn" data-close aria-label="Tutup panel">✕</button>
+            <button type="button" class="drawer-toggle" data-drawer-toggle="provider" aria-expanded="false" aria-controls="provider-form">
+              <span class="drawer-toggle-ico" aria-hidden="true">+</span>
+              <h3>Provider Baru</h3>
+              <span class="drawer-hint">buka form</span>
+            </button>
           </div>
           <form id="provider-form" novalidate autocomplete="off">
             <div class="field">
@@ -189,10 +192,13 @@
           </div>
           <div id="pools" class="stack"></div>
         </div>
-        <aside class="drawer" id="drawer-pool" aria-label="Form model pool baru">
+        <aside class="drawer collapsed" id="drawer-pool" data-drawer="pool" aria-label="Form model pool baru">
           <div class="drawer-head">
-            <h3>Model Pool Baru</h3>
-            <button type="button" class="icon-btn" data-close aria-label="Tutup panel">✕</button>
+            <button type="button" class="drawer-toggle" data-drawer-toggle="pool" aria-expanded="false" aria-controls="pool-form">
+              <span class="drawer-toggle-ico" aria-hidden="true">+</span>
+              <h3>Model Pool Baru</h3>
+              <span class="drawer-hint">buka form</span>
+            </button>
           </div>
           <form id="pool-form" novalidate autocomplete="off">
             <div class="field">
@@ -469,7 +475,15 @@
         <div class="chart-legend"><span><i class="in"></i>Prompt (in)</span><span><i class="out"></i>Completion (out)</span><span>tinggi batang = total token per bucket</span></div>
       </div>
 
-      <!-- Routing Map (3 kolom) -->
+      <div class="card mon-full">
+        <div class="mon-card-head">
+          <h3>Analytics Provider</h3>
+          <select id="mon-provider" aria-label="Filter provider"></select>
+        </div>
+        <div class="table-scroll" id="mon-byprovider"></div>
+      </div>
+
+      <!-- Routing Map -->
       <div class="row-grid">
         <div class="col-full">
           <div class="pane-head mon-card-head">
@@ -478,6 +492,11 @@
           </div>
           <div class="routing-map-wrap">
             <div class="routing-controls">
+              <select id="conn-view" aria-label="Mode Node Graph">
+                <option value="pool">Pool</option>
+                <option value="provider">Provider</option>
+              </select>
+              <select id="conn-provider" aria-label="Provider untuk Node Graph" hidden></select>
               <button type="button" class="btn sm" id="zoom-in">+</button>
               <button type="button" class="btn sm" id="zoom-out">-</button>
               <button type="button" class="btn sm" id="zoom-fit">Fit</button>
@@ -492,7 +511,7 @@
       <div class="row-grid split-workspace">
         <div class="col-left">
           <!-- Tabel Recent Requests -->
-          <div class="card mon-full">
+          <div class="card mon-full recent-card">
             <div class="mon-card-head">
               <h3>Aktivitas Terbaru</h3>
               <span class="meta" id="mon-recent-meta"></span>
@@ -617,14 +636,29 @@
           <div class="pane-head">
             <div>
               <h2 id="playground-heading">🧪 Playground</h2>
-              <p class="pane-sub">Tes pool &amp; model langsung dari dashboard — streaming, biaya per request, tanpa menghubungkan CLI.</p>
+              <p class="pane-sub">Uji model dari pool atau provider langsung dari dashboard.</p>
             </div>
           </div>
           <div class="card" style="padding:16px">
             <div class="field">
-              <label for="pg-model">Pool / model</label>
+              <label for="pg-target">Target uji</label>
+              <select id="pg-target">
+                <option value="pool">Pool</option>
+                <option value="provider">Provider</option>
+              </select>
+            </div>
+            <div class="field" id="pg-provider-field" hidden>
+              <label for="pg-provider">Provider</label>
+              <div class="input-group">
+                <select id="pg-provider"></select>
+                <button type="button" class="btn sm" id="pg-provider-load">Ambil model</button>
+              </div>
+              <p class="hint" id="pg-provider-note" aria-live="polite"></p>
+            </div>
+            <div class="field">
+              <label for="pg-model" id="pg-model-label">Pool / model</label>
               <select id="pg-model" aria-label="Pilih pool atau model"></select>
-              <p class="hint" style="margin-top:6px">Pilihan: nama pool (model default) dan <code>&lt;pool&gt;:&lt;model&gt;</code> untuk model tambahan.</p>
+              <p class="hint" id="pg-pool-hint" style="margin-top:6px">Pilihan: nama pool (model default) dan <code>&lt;pool&gt;:&lt;model&gt;</code> untuk model tambahan.</p>
             </div>
             <div class="field">
               <label for="pg-input">Prompt</label>
@@ -632,7 +666,7 @@
             </div>
             <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
               <button type="button" class="btn primary" id="pg-send">▶ Kirim</button>
-              <label style="display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted);cursor:pointer">
+              <label id="pg-stream-field" class="pg-stream-field">
                 <input type="checkbox" id="pg-stream" checked> streaming
               </label>
               <span class="meta" id="pg-status" aria-live="polite"></span>

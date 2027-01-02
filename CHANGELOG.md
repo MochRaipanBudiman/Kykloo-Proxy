@@ -1,5 +1,36 @@
 # CHANGELOG — Kyklóo Proxy
 
+## [v0.1.2] — 2027-01-02
+
+Pemantauan dan pengujian model per provider, sinkronisasi otomatis CLI, serta perapian dashboard.
+
+### Diubah
+- Node Graph dan Analytics menampilkan trafik per provider, termasuk percobaan failover pada pool mix dan panggilan langsung dari Playground.
+- Panel Aktivitas Terbaru sejajar dengan Model Selector dan memakai gulir internal. Tombol tambah provider dan pool memakai aksen hijau.
+- Playground dapat mengambil dan menguji model dari provider terdaftar dengan kredensial yang tersimpan di server.
+- Konfigurasi OpenCode dan Kilo yang sudah terhubung disinkronkan saat daftar model, endpoint, atau token terkait berubah.
+- **Grid kartu Pools/Providers** — kartu memakai grid `auto-fill` yang konsisten; head kartu pool tidak lagi wrap berantakan (judul + status di kiri, tombol Detail di kanan), aksi cepat pool tersusun 2×2, baris key jadi dua tingkat (key + chip status, lalu tombol aksi) sehingga tidak ada tombol yang bertumpuk.
+- **Rail form kanan** — form "Provider Baru" dan "Model Pool Baru" default **minimize** (collapsed, in-memory) dan bisa di-expand lewat head-nya. Grid dua kolom desktop diperbaiki (`col-main` tidak lagi `1/-1`) sehingga drawer **selalu di kolom kanan**, tidak pernah jatuh ke bawah konten.
+- **Layar <1024px** — drawer menjadi **panel kanan mengambang** (`position:fixed`) yang menempel kanan-bawah, bukan turun ke bawah konten; hanya satu panel terbuka pada satu waktu, panel lain otomatis minimize.
+- **Quick Connect** — toggle "Buka/Tutup" kini benar-benar menampilkan grid preset (sebelumnya kelas `collapsed` tidak pernah dilepas sehingga preset tak pernah terlihat).
+- **Auto-refresh antar tab** — pindah tab otomatis memuat ulang data tab tujuan (pools/providers, CLI, monitoring, settings/playground) tanpa klik "Muat ulang", dan posisi scroll panel direset ke atas.
+- **Monitoring** — kontrol rentang/waktu dan KPI grid dirapikan agar tidak tumpang tindih dan tetap dalam viewport.
+- **Layar sempit** — perbaikan overflow horizontal (sidebar/nav tidak lagi memaksa lebar dokumen di ≤900px).
+
+### Diperbaiki
+- **Verifikasi API key membaca error di body** — `/models` yang membalas **HTTP 200** tetapi berisi `error`, `error_code`, `success:false`, atau status `suspended/banned/disabled` sekarang dianggap **GAGAL** (bukan OK palsu). Kode error disimpan sebagai `lastErrorCode` (field aditif) dan ditampilkan di kartu key + toast hasil test.
+- **Pool mix lintas provider dengan base URL berbeda** — pool `mix` boleh dibuat **tanpa** Base URL pool selama tiap baris key/model punya `baseURL` sendiri. Base efektif dihitung `key.baseURL → model.baseURL → pool.baseURL` dan dipakai konsisten oleh test key, health round, gateway non-stream, split worker/planner, dan validasi `resolveAndValidate`.
+
+### Kompatibilitas Data
+- `lastErrorCode` bersifat aditif: `pools.json` lama tanpa field ini tetap terbaca (`''`), dan penulisan ulang idempoten. Log penggunaan lama tetap terbaca dan tampil sebagai **Provider tidak diketahui**. Log baru dapat menyimpan detail percobaan per provider. Pembaruan tetap melindungi `pools.json`, `settings.json`, `usage.jsonl`, dan `.env`.
+
+### Verifikasi
+- `npm test` lulus penuh **621 PASS, 0 FAIL** (termasuk `test-update` 121 PASS untuk proteksi data & kompatibilitas JSON).
+- Test baru: HTTP 200 + body `suspended`/`success:false` → gagal + `lastErrorCode`; pool mix tanpa baseURL pool (per-key & per-model) untuk test dan routing chat; `normalizeKey` kompatibel JSON lama.
+- Verifikasi Chrome pada 1440×900 dan 390×844 mencakup tata letak Monitoring, filter provider, Playground, dan tombol tambah.
+
+---
+
 ## [v0.1.1] — 2027-01-02
 
 Patch UI/UX: redesign dashboard ke gaya minimalis modern (desktop-first), tanpa perubahan backend, API, maupun format file data user.

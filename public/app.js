@@ -213,12 +213,68 @@ function confirmDialog({ title, message, confirmLabel }){
 /* ---------- Playground: chat test pools/models ---------- */
 const pgHistory = [];
 let pgBusy = false;
+let pgPoolModel = '';
+let pgProviders = [];
+const pgProviderModels = new Map();
+
+function pgProviderOptions(){
+  const sel = $('pg-provider');
+  const keep = sel.value;
+  sel.innerHTML = pgProviders.length
+    ? pgProviders.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')
+    : '<option value="">Belum ada provider</option>';
+  if(pgProviders.some(p => p.id === keep)) sel.value = keep;
+}
+
+function pgUseProvider(){
+  return $('pg-target').value === 'provider';
+}
+
+function pgSwitchTarget(){
+  const provider = pgUseProvider();
+  $('pg-provider-field').hidden = !provider;
+  $('pg-stream-field').hidden = provider;
+  $('pg-pool-hint').hidden = provider;
+  $('pg-model-label').textContent = provider ? 'Model provider' : 'Pool / model';
+  pgModelOptions();
+}
+
+async function pgFetchProviderModels(){
+  const id = $('pg-provider').value;
+  if(!id) return;
+  const btn = $('pg-provider-load');
+  btn.disabled = true;
+  $('pg-provider-note').textContent = 'Mengambil daftar model…';
+  try{
+    const result = await apiFetch('/api/model-sources/models', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ kind:'provider', id })
+    });
+    pgProviderModels.set(id, result);
+  }catch(e){
+    pgProviderModels.set(id, { warning:e.message });
+  }finally{
+    btn.disabled = false;
+    if(pgUseProvider() && $('pg-provider').value === id) pgModelOptions();
+  }
+}
 
 // Opsi select Playground: nama pool (model default) + <pool>:<modelId> untuk model lain.
 function pgModelOptions(){
   const sel = $('pg-model');
   if(!sel) return;
-  const keep = sel.value;
+  if(pgUseProvider()){
+    const provider = pgProviders.find(p => p.id === $('pg-provider').value);
+    const result = pgProviderModels.get(provider?.id);
+    const models = result?.models || provider?.models || [];
+    const keep = sel.value;
+    sel.innerHTML = models.length
+      ? models.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('')
+      : '<option value="">Belum ada model</option>';
+    if(models.includes(keep)) sel.value = keep;
+    $('pg-provider-note').textContent = result?.warning || (result?.from === 'live' ? models.length + ' model dari provider' : '');
+    return;
+  }
+  const keep = pgPoolModel || sel.value;
   const opts = [];
   for(const p of state.pools || []){
     opts.push({ value: p.name, label: p.name + ' (default)' });
@@ -256,10 +312,10 @@ async function pgSend(){
   const sel = $('pg-model');
   const model = sel ? sel.value : '';
   const text = $('pg-input').value.trim();
-  if(!model){ toast('Belum ada pool/model — tambah pool di tab Models & Keys.', 'error'); return; }
+  const provider = pgUseProvider() ? pgProviders.find(p => p.id === $('pg-provider').value) : null;
+  if(!model || (pgUseProvider() && !provider)){ toast('Pilih target dan model dulu.', 'error'); return; }
   if(!text){ toast('Prompt masih kosong.', 'error'); $('pg-input').focus(); return; }
-  const token = await pgToken();
-  if(!token){ toast('Token gateway tidak ditemukan — muat ulang halaman.', 'error'); return; }
+  const targetLabel = provider ? provider.name + ' / ' + model : model;
   pgBusy = true;
   const sendBtn = $('pg-send');
   sendBtn.disabled = true; sendBtn.textContent = '⏳ Mengirim…';
@@ -267,9 +323,23 @@ async function pgSend(){
   const respEl = $('pg-response');
   const metaEl = $('pg-meta');
   respEl.textContent = '';
-  const stream = $('pg-stream').checked;
+  const stream = !provider && $('pg-stream').checked;
   const t0 = Date.now();
   try{
+    if(provider){
+      const result = await apiFetch('/api/providers/' + encodeURIComponent(provider.id) + '/playground', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ model, prompt:text })
+      });
+      const cost = pgCost(model, result.usage);
+      const message = result.ok ? result.content : 'Gagal (' + result.error.code + ') — ' + result.error.message;
+      respEl.textContent = message;
+      metaEl.textContent = `${result.latencyMs} ms` + (result.status ? ` · HTTP ${result.status}` : '') +
+        (result.usage ? ` · ${result.usage.total_tokens} tokens` : '') + (cost !== null ? ' · ' + fmtMoney(cost) : '');
+      pgPushHistory(targetLabel, message, result.usage, result.ok ? 200 : (result.status >= 400 ? result.status : 502), cost);
+      return;
+    }
+    const token = await pgToken();
+    if(!token) throw new Error('Token gateway tidak ditemukan');
     const res = await fetch('/v1/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
@@ -328,7 +398,7 @@ async function pgSend(){
   }catch(err){
     respEl.textContent = 'Request gagal: ' + err.message;
     metaEl.textContent = '';
-    pgPushHistory(model, '⚠ ' + err.message, null, 0, null);
+    pgPushHistory(targetLabel, '⚠ ' + err.message, null, 0, null);
   }finally{
     pgBusy = false;
     sendBtn.disabled = false;
@@ -361,18 +431,27 @@ function renderPgHistory(){
 async function initPlayground(){
   renderPgHistory();
   try{
-    const [poolsD, pricingD, cliD] = await Promise.all([
-      (state.pools && state.pools.length) ? Promise.resolve(null) : apiFetch('/api/pools').catch(() => null),
+    const [poolsD, pricingD, cliD, providerD] = await Promise.all([
+      apiFetch('/api/pools').catch(() => null),
       state.pricing ? Promise.resolve(null) : apiFetch('/api/settings/pricing').catch(() => null),
-      (state.cli && state.cli.tokens) ? Promise.resolve(null) : apiFetch('/api/cli-info').catch(() => null)
+      (state.cli && state.cli.tokens) ? Promise.resolve(null) : apiFetch('/api/cli-info').catch(() => null),
+      apiFetch('/api/providers').catch(() => null)
     ]);
     if(poolsD && poolsD.pools) state.pools = Object.values(poolsD.pools);
     if(pricingD && pricingD.pricing) state.pricing = pricingD.pricing;
     if(cliD && cliD.tokens) state.cli = cliD;
+    if(providerD){
+      pgProviders = providerD.providers.filter(p => p.id !== 'kykloo-router' && p.baseURL);
+      pgProviderOptions();
+    }
   }catch(e){ /* data playground bersifat opsional */ }
   pgModelOptions();
 }
 
+$('pg-target').addEventListener('change', pgSwitchTarget);
+$('pg-model').addEventListener('change', () => { if(!pgUseProvider()) pgPoolModel = $('pg-model').value; });
+$('pg-provider').addEventListener('change', pgModelOptions);
+$('pg-provider-load').addEventListener('click', pgFetchProviderModels);
 $('pg-send').addEventListener('click', pgSend);
 $('pg-input').addEventListener('keydown', (e) => {
   if((e.metaKey || e.ctrlKey) && e.key === 'Enter'){ e.preventDefault(); pgSend(); }
@@ -481,19 +560,30 @@ function activateTab(name, opts){
   const pt = $('page-title'), pm = $('page-meta');
   if(pt) pt.textContent = ti[0];
   if(pm) pm.textContent = ti[1];
-  // Mulai dari atas saat pindah tab (scroll tidak terbawa antar panel).
-  if(opts.scrollTop !== false) window.scrollTo({ top: 0 });
+  // Mulai dari atas saat pindah tab (scroll panel internal + window).
+  if(opts.scrollTop !== false){
+    const panel = document.getElementById('panel-' + name);
+    if(panel) panel.scrollTop = 0;
+    window.scrollTo({ top: 0 });
+  }
   if(opts.updateHash !== false && history.replaceState){
     history.replaceState(null, '', '#' + name);
   }
   if(openDrawerEl) closeDrawer(false);
-  if(name === 'pools' && opts.load !== false) loadModelSources();
-  if(name === 'cli' && opts.load !== false) loadCli();
-  if(name === 'monitor' && opts.load !== false) loadMonitoring(false);
-  if(name === 'playground' && opts.load !== false) initPlayground();
-  if(name === 'settings' && opts.load !== false){
-    if(!state.cli) loadCliInfo(); else renderSettingsToken();
-    updateSettingsAuthStatus();
+  // Auto refresh data tab tujuan — tidak perlu klik "Muat ulang" manual.
+  if(opts.load !== false){
+    if(name === 'pools'){
+      Promise.resolve(loadProviders()).catch(() => {});
+      Promise.resolve(loadPools()).catch(() => {});
+      Promise.resolve(loadModelSources()).catch(() => {});
+    }
+    if(name === 'cli') Promise.resolve(loadCli()).catch(() => {});
+    if(name === 'monitor') Promise.resolve(loadMonitoring(false)).catch(() => {});
+    if(name === 'playground') initPlayground();
+    if(name === 'settings'){
+      if(!state.cli) Promise.resolve(loadCliInfo()).catch(() => {}); else renderSettingsToken();
+      updateSettingsAuthStatus();
+    }
   }
   // Tutup drawer yang masih terbuka saat pindah tab.
 }
@@ -520,6 +610,8 @@ tabs.forEach(t => {
 function openDrawer(id, trigger){
   const d = $(id);
   if(!d) return;
+  // Drawer rail kanan: pastikan form ter-expand saat dibuka (mis. dari tombol mobile).
+  if(d.dataset.drawer) setDrawerCollapsed(d.dataset.drawer, false);
   lastTrigger = trigger || null;
   openDrawerEl = d;
   d.classList.add('open');
@@ -545,6 +637,37 @@ $('backdrop').addEventListener('click', () => closeDrawer(true));
 document.addEventListener('keydown', (e) => {
   if(e.key === 'Escape' && openDrawerEl) closeDrawer(true);
 });
+
+/* ---------- drawer form kanan: minimize / expand ---------- */
+// State disimpan di DOM (class collapsed/expanded) — in-memory, reset saat reload.
+function setDrawerCollapsed(id, collapsed){
+  const d = $('drawer-' + id);
+  if(!d) return;
+  d.classList.toggle('collapsed', !!collapsed);
+  d.classList.toggle('expanded', !collapsed);
+  const t = d.querySelector('[data-drawer-toggle]');
+  if(t){
+    t.setAttribute('aria-expanded', String(!collapsed));
+    const ico = t.querySelector('.drawer-toggle-ico');
+    if(ico) ico.textContent = collapsed ? '+' : '−';
+    const hint = t.querySelector('.drawer-hint');
+    if(hint) hint.textContent = collapsed ? 'buka form' : 'minimize';
+  }
+  const form = d.querySelector('form');
+  if(form) form.hidden = !!collapsed;
+}
+function toggleDrawer(id){
+  const d = $('drawer-' + id);
+  if(!d) return;
+  const willExpand = d.classList.contains('collapsed');
+  // Layar sempit: hanya satu panel terbuka agar tidak saling menimpa.
+  if(willExpand && window.matchMedia && window.matchMedia('(max-width:1023px)').matches){
+    document.querySelectorAll('.drawer').forEach(x => {
+      if(x !== d && x.dataset.drawer) setDrawerCollapsed(x.dataset.drawer, true);
+    });
+  }
+  setDrawerCollapsed(id, !willExpand);
+}
 
 /* ---------- providers ---------- */
 async function loadProviders(focusId){
@@ -747,6 +870,7 @@ async function addProvider(e){
     $('prov-key-see').textContent = 'Lihat';
     $('prov-key-see').setAttribute('aria-pressed', 'false');
     closeDrawer(false);
+    setDrawerCollapsed('provider', true);
     await loadProviders('prov-h-' + (d.id || ''));
   }catch(err){
     toast('Gagal menambah provider: ' + err.message, 'error');
@@ -772,9 +896,13 @@ async function deleteProvider(p){
 
 /* ---------- ambil model upstream (dipakai form add & edit) ---------- */
 async function fetchModelsFor(scope, btn){
-  const baseURL = scope === 'add' ? $('pool-url').value.trim() : ($('pool-edit-url') ? $('pool-edit-url').value.trim() : '');
-  const keysRaw = scope === 'add' ? $('pool-keys').value : ($('pool-edit-keys') ? $('pool-edit-keys').value : '');
-  const keys = keysRaw.split('\n').map(s => s.trim()).filter(Boolean);
+  const lines = ($('pool-keys').value || '').split('\n').map(s => s.trim()).filter(Boolean);
+  const members = lines.map(parseMemberLine);
+  const memberBase = members.map(m => m.baseURL).find(Boolean) || '';
+  const poolUrl = (scope === 'add' ? $('pool-url').value : ($('pool-edit-url') ? $('pool-edit-url').value : '')).trim();
+  // Pool mix boleh tanpa Base URL pool → pakai baseURL baris member pertama.
+  const baseURL = poolUrl || memberBase;
+  const keys = members.filter(m => sameProviderBase(m.baseURL || poolUrl, baseURL)).map(m => m.apiKey).filter(Boolean);
   const modelInput = scope === 'add' ? $('pool-model') : $('pool-edit-model');
   const select = scope === 'add' ? $('pool-model-pick') : $('pool-edit-pick');
   const errId = scope === 'add' ? 'err-pool-model' : 'err-pool-edit-model';
@@ -913,11 +1041,19 @@ function formatKeyLine(k){
   if(model) return `${model} | ${value}`;
   return value;
 }
-function parseMixKey(line, source){
+// Satu baris member pool: "apiKey" atau "model | apiKey" atau "model | baseURL | apiKey".
+function sameProviderBase(left, right){
+  return left.replace(/\/+$/, '') === right.replace(/\/+$/, '');
+}
+function parseMemberLine(line){
   const parts = String(line || '').split('|').map(s => s.trim()).filter(Boolean);
-  if(parts.length >= 3) return { value: parts[parts.length - 1], model: parts[0], baseURL: parts[1], source: source || '' };
-  if(parts.length === 2) return { value: parts[1], model: parts[0], baseURL: '', source: source || '' };
-  return { value: parts[0] || '', model: '', baseURL: '', source: source || '' };
+  if(parts.length >= 3) return { model: parts[0], baseURL: parts[1], apiKey: parts[parts.length - 1] };
+  if(parts.length === 2) return { model: parts[0], baseURL: '', apiKey: parts[1] };
+  return { model: '', baseURL: '', apiKey: parts[0] || '' };
+}
+function parseMixKey(line, source){
+  const m = parseMemberLine(line);
+  return { value: m.apiKey, model: m.model, baseURL: m.baseURL, source: source || '' };
 }
 function parseNode(str){
   const parts = String(str || '').split('|').map(s => s.trim()).filter(Boolean);
@@ -934,6 +1070,15 @@ function keyStatusChip(k, now){
     return `<span class="chip warn key-status" data-cd="${Number(k.cooldownUntil)}">cooldown ${Math.ceil((k.cooldownUntil - now) / 1000)}s</span>`;
   }
   return '<span class="chip accent key-status">aktif</span>';
+}
+// Hasil test key: utamakan kode error dari body (walau HTTP 200), bukan hanya status HTTP.
+function testResultText(r){
+  if(!r) return '';
+  if(r.ok) return `✓ aktif · ${r.ms} ms · ${(r.models || []).length} model`;
+  const code = r.code ? String(r.code) : '';
+  const http = r.status ? 'HTTP ' + r.status : 'jaringan';
+  const label = code ? (code + (r.status && Number(r.status) !== 200 ? ' · HTTP ' + r.status : '')) : http;
+  return `✗ ${label} · ${truncate(r.error || 'gagal', 90)}`;
 }
 // Chip model untuk kartu pool multi-model — tampil saat pool punya >1 model.
 function modelsChips(p){
@@ -975,6 +1120,7 @@ function poolCard(p, i){
     const res = state.testResults[poolKey(p, idx)];
     const sub = [];
     if(k.lastError) sub.push(`<span class="key-err" title="${esc(k.lastError)}">${esc(truncate(k.lastError, 150))}</span>`);
+    if(k.lastErrorCode) sub.push(`<span class="chip err" title="kode error upstream">${esc(k.lastErrorCode)}</span>`);
     if(k.lastUsedAt) sub.push(`<span class="key-time">dipakai ${esc(relTime(k.lastUsedAt))}</span>`);
     if(k.lastTestedAt) sub.push(`<span class="key-time">dites ${esc(relTime(k.lastTestedAt))}</span>`);
     if(res) sub.push(`<span class="key-result ${res.ok ? 'ok' : 'err'}" data-result="${idx}">${esc(res.text)}</span>`);
@@ -1223,7 +1369,8 @@ function poolCard(p, i){
       (d.results || []).forEach(r => {
         state.testResults[poolKey(p, r.index)] = {
           ok: r.ok,
-          text: r.ok ? `✓ aktif · ${r.ms} ms · ${(r.models || []).length} model` : `✗ ${r.status ? 'HTTP ' + r.status : 'jaringan'} · ${truncate(r.error || 'gagal', 90)}`
+          code: r.code || '',
+          text: testResultText(r)
         };
       });
       if(d.pool) state.pools = state.pools.map(x => x.name === p.name ? d.pool : x);
@@ -1251,12 +1398,13 @@ function poolCard(p, i){
         if(r){
           state.testResults[poolKey(p, idx)] = {
             ok: r.ok,
-            text: r.ok ? `✓ aktif · ${r.ms} ms · ${(r.models || []).length} model` : `✗ ${r.status ? 'HTTP ' + r.status : 'jaringan'} · ${truncate(r.error || 'gagal', 90)}`
+            code: r.code || '',
+            text: testResultText(r)
           };
         }
         if(d.pool) state.pools = state.pools.map(x => x.name === p.name ? d.pool : x);
         renderPools();
-        if(r) toast(r.ok ? `Key #${idx + 1} aktif (${r.ms} ms).` : `Key #${idx + 1} gagal: ${truncate(r.error || r.status, 80)}`, r.ok ? 'ok' : 'error');
+        if(r) toast(r.ok ? `Key #${idx + 1} aktif (${r.ms} ms).` : `Key #${idx + 1} gagal${r.code ? ' [' + r.code + ']' : ''}: ${truncate(r.error || r.status, 80)}`, r.ok ? 'ok' : 'error');
       }catch(err){
         btn.disabled = false; btn.textContent = 'Test';
         toast('Test gagal: ' + err.message, 'error');
@@ -1291,8 +1439,13 @@ function poolCard(p, i){
   return art;
 }
 async function fetchModelsFromEdit(p, i, btn){
-  const baseURL = $('pool-edit-url-' + i).value.trim();
-  const keys = $('pool-keys-' + i).value.split('\n').map(s => s.trim()).filter(Boolean);
+  const lines = ($('pool-keys-' + i).value || '').split('\n').map(s => s.trim()).filter(Boolean);
+  const members = lines.map(parseMemberLine);
+  const memberBase = members.map(m => m.baseURL).find(Boolean) || '';
+  // Pool mix/split boleh tanpa Base URL pool → pakai baseURL baris member pertama.
+  const poolUrl = $('pool-edit-url-' + i).value.trim();
+  const baseURL = poolUrl || memberBase;
+  const keys = members.filter(m => sameProviderBase(m.baseURL || poolUrl, baseURL)).map(m => m.apiKey).filter(Boolean);
   const modelInput = $('pool-edit-model-' + i);
   const pick = $('pool-edit-pick-' + i);
   if(!validUrl(baseURL)){
@@ -1330,7 +1483,8 @@ async function savePoolEdit(p, i){
   const source = $('pool-edit-source-' + i).value.trim();
   const type = ['mix', 'split'].includes($('pool-edit-type-' + i).value) ? $('pool-edit-type-' + i).value : 'single';
   const lines = $('pool-keys-' + i).value.split('\n').map(s => s.trim()).filter(Boolean);
-  const keys = type === 'mix' ? lines.map(l => parseMixKey(l, source)) : lines;
+  // Mix & split: satu baris = member/worker (model | baseURL | apiKey). Single: key polos.
+  const keys = (type === 'mix' || type === 'split') ? lines.map(l => parseMixKey(l, source)) : lines;
   const split = type === 'split' ? {
     strategy: $('pool-edit-split-strategy-' + i).value === 'decompose' ? 'decompose' : 'parallel',
     retry: Number($('pool-edit-split-retry-' + i).value),
@@ -1353,12 +1507,19 @@ async function savePoolEdit(p, i){
     if(!Number.isFinite(n) || n <= 0) okBudget = false;
     else budget = { limit: n, period: $('pool-edit-budget-period-' + i).value === 'daily' ? 'daily' : 'monthly' };
   }
-  setError('pool-edit-url-' + i, 'err-pool-edit-url-' + i, !url ? 'Base URL wajib diisi.' : (okUrl ? '' : 'Base URL harus diawali http:// atau https://'));
+  // Base URL pool wajib untuk tipe single (key polos tanpa baseURL sendiri);
+  // pool mix/split boleh mengandalkan baseURL per baris key/model.
+  const needUrl = type === 'single';
+  const hasMemberBase = keys.some(k => k && typeof k === 'object' && validUrl(k.baseURL)) || models.some(m => validUrl(m.baseURL));
+  const okBase = needUrl ? okUrl : (!url ? hasMemberBase : okUrl);
+  setError('pool-edit-url-' + i, 'err-pool-edit-url-' + i, needUrl
+    ? (!url ? 'Base URL wajib diisi.' : (okUrl ? '' : 'Base URL harus diawali http:// atau https://'))
+    : (!okBase ? (url ? 'Base URL harus diawali http:// atau https://' : 'Isi Base URL pool atau baseURL di baris key/model.') : ''));
   setError('pool-keys-' + i, 'err-pool-keys-' + i, okKeys ? '' : 'Minimal satu API key (satu per baris).');
   setError('pool-edit-models-' + i, 'err-pool-edit-models-' + i, okModels ? '' : 'Setiap baris model butuh ID, dan id tidak boleh duplikat dalam satu pool.');
   setError('pool-edit-budget-limit-' + i, 'err-pool-edit-budget-' + i, okBudget ? '' : 'Limit budget harus angka > 0 (kosongkan bila tanpa budget).');
-  if(!okUrl || !okKeys || !okModels || !okBudget){
-    focusFirstInvalid([!okUrl && 'pool-edit-url-' + i, !okKeys && 'pool-keys-' + i, !okModels && 'pool-edit-models-' + i, !okBudget && 'pool-edit-budget-limit-' + i].filter(Boolean));
+  if(!okBase || !okKeys || !okModels || !okBudget){
+    focusFirstInvalid([!okBase && 'pool-edit-url-' + i, !okKeys && 'pool-keys-' + i, !okModels && 'pool-edit-models-' + i, !okBudget && 'pool-edit-budget-limit-' + i].filter(Boolean));
     return;
   }
   try{
@@ -1406,7 +1567,8 @@ async function addPool(e){
   const source = $('pool-source').value.trim();
   const type = ['mix', 'split'].includes($('pool-type').value) ? $('pool-type').value : 'single';
   const lines = $('pool-keys').value.split('\n').map(s => s.trim()).filter(Boolean);
-  const keys = type === 'mix' ? lines.map(l => parseMixKey(l, source)) : lines;
+  // Mix & split: satu baris = member/worker (model | baseURL | apiKey). Single: key polos.
+  const keys = (type === 'mix' || type === 'split') ? lines.map(l => parseMixKey(l, source)) : lines;
   const split = type === 'split' ? {
     strategy: $('pool-split-strategy').value === 'decompose' ? 'decompose' : 'parallel',
     retry: Number($('pool-split-retry').value),
@@ -1434,9 +1596,16 @@ async function addPool(e){
     if(!Number.isFinite(n) || n <= 0) okBudget = false;
     else budget = { limit: n, period: $('pool-budget-period').value === 'daily' ? 'daily' : 'monthly' };
   }
-  const okName = !!name, okUrl = validUrl(url), okKeys = keys.length > 0, okModels = okExtras && !dupModel;
+  const okName = !!name, okKeys = keys.length > 0, okModels = okExtras && !dupModel;
+  // Base URL pool wajib untuk tipe single (key polos tanpa baseURL sendiri);
+  // pool mix/split boleh mengandalkan baseURL per baris key/model.
+  const needUrl = type === 'single';
+  const hasMemberBase = keys.some(k => k && typeof k === 'object' && validUrl(k.baseURL)) || extras.some(m => validUrl(m.baseURL));
+  const okUrl = needUrl ? validUrl(url) : (!url ? hasMemberBase : validUrl(url));
   setError('pool-name', 'err-pool-name', okName ? '' : 'Nama model wajib diisi.');
-  setError('pool-url', 'err-pool-url', !url ? 'Base URL wajib diisi.' : (okUrl ? '' : 'Base URL harus diawali http:// atau https://'));
+  setError('pool-url', 'err-pool-url', needUrl
+    ? (!url ? 'Base URL wajib diisi.' : (okUrl ? '' : 'Base URL harus diawali http:// atau https://'))
+    : (!okUrl ? (url ? 'Base URL harus diawali http:// atau https://' : 'Isi Base URL pool atau baseURL di baris key/model.') : ''));
   setError('pool-keys', 'err-pool-keys', okKeys ? '' : 'Tambahkan minimal satu API key (satu per baris).');
   setError('pool-models-rows', 'err-pool-models', !okExtras ? 'ID model tambahan wajib diisi pada setiap baris.' : (dupModel ? 'Model id duplikat: ' + dupModel : ''));
   setError('pool-budget-limit', 'err-pool-budget', okBudget ? '' : 'Limit budget harus angka > 0 (kosongkan bila tanpa budget).');
@@ -1457,6 +1626,7 @@ async function addPool(e){
     $('pool-model-pick').innerHTML = '';
     clearErrors([['pool-name', 'err-pool-name'], ['pool-url', 'err-pool-url'], ['pool-model', 'err-pool-model'], ['pool-keys', 'err-pool-keys'], ['pool-models-rows', 'err-pool-models'], ['pool-budget-limit', 'err-pool-budget']]);
     closeDrawer(false);
+    setDrawerCollapsed('pool', true);
     await loadPools('pool-h-0');
   }catch(err){
     toast('Gagal menambah model pool: ' + err.message, 'error');
@@ -1843,7 +2013,7 @@ async function rotateToken(client){
   const label = id === 'default' ? 'default' : targetLabel(id);
   const note = id === 'default'
     ? 'Token default lama langsung tidak berlaku untuk /v1. Snippet env dan CLI yang memakainya perlu diperbarui.'
-    : `Token ${label} lama langsung tidak berlaku untuk /v1. Kalau ${label} sudah terhubung, klik Hubungkan ulang supaya config ikut terbarui.`;
+    : `Token ${label} lama langsung tidak berlaku untuk /v1. Konfigurasi ${label} yang sudah terhubung diperbarui otomatis.`;
   const yes = await confirmDialog({
     title: 'Putar token ' + label + '?',
     message: note,
@@ -1858,7 +2028,7 @@ async function rotateToken(client){
     });
     if(id === 'default') state.revealToken = true;
     else state.revealTokens[id] = true;
-    toast('Token ' + label + ' dibuat ulang.' + (id === 'default' ? '' : ' Hubungkan ulang ' + label + ' bila perlu.'), 'ok');
+    toast('Token ' + label + ' dibuat ulang.', 'ok');
     await loadCli();
   }catch(err){
     toast('Gagal memutar token ' + label + ': ' + err.message, 'error');
@@ -1891,14 +2061,16 @@ async function loadMonitoring(silent){
   const clientsAge = state.clients ? (Date.now() - (Number(state.clients.scannedAt) || 0)) : Infinity;
   const needClients = clientsAge > 30000;
   try{
-    const [stats, clients, pools, pricing] = await Promise.all([
+    const [stats, clients, pools, pricing, providers] = await Promise.all([
       apiFetch('/api/stats?range=' + encodeURIComponent(range)),
       needClients ? apiFetch('/api/clients') : Promise.resolve(null),
       apiFetch('/api/pools'),
-      apiFetch('/api/settings/pricing').catch(() => null) // pricing opsional — gagal tak memblokir monitoring
+      apiFetch('/api/settings/pricing').catch(() => null),
+      apiFetch('/api/providers').catch(() => null)
     ]);
     if(seq !== state.monSeq) return;
     state.stats = stats;
+    if(providers) state.monProviders = providers.providers.filter(p => p.id !== 'kykloo-router');
     if(clients) state.clients = clients;
     if(pricing && pricing.pricing) state.pricing = pricing.pricing;
     state.monPools = (pools && pools.pools) || {};
@@ -1907,6 +2079,7 @@ async function loadMonitoring(silent){
     renderPricingEditor();
     renderMonitorDetection();
     renderMonitoring();
+    renderProviderAnalytics();
     renderKeyHealth();
     renderPoolConnections();
     $('mon-live-text').textContent = 'auto 10s · ' + fmtClock(stats.generatedAt || Date.now());
@@ -2138,7 +2311,7 @@ function renderMonitoring(){
       const statusCls = e.ok ? '' : 'err';
       const title = `${e.pool || ''}${e.model && e.model !== e.pool ? ' → ' + e.model : ''}${e.error ? ' · ' + e.error : ''}`;
       return `<div class="mono-tr" title="${esc(title)}">
-        <span class="nm">${esc(e.pool || '(tanpa pool)')}${e.stream ? ' <span class="dim">· stream</span>' : ''}</span>
+        <span class="nm">${esc(e.pool || (e.providers || []).map(providerName).join(', ') || '(tanpa pool)')}${e.stream ? ' <span class="dim">· stream</span>' : ''}</span>
         <span>${esc(e.client || 'default')}</span>
         <span class="num">${fmtInt(e.prompt_tokens)}/${fmtInt(e.completion_tokens)}</span>
         <span class="num">${fmtMs(e.latencyMs)}</span>
@@ -2146,15 +2319,19 @@ function renderMonitoring(){
         <span class="num">${fmtClock(e.time)}</span>
       </div>`;
     }).join('');
+    const scrollTop = $('mon-recent').scrollTop;
     $('mon-recent').innerHTML = `<div class="mono-table">
-      <div class="mono-head"><span>Pool / Model</span><span>CLI</span><span class="num">Tok in/out</span><span class="num">Latensi</span><span>Status</span><span class="num">Waktu</span></div>
+      <div class="mono-head"><span>Pool / Provider</span><span>CLI</span><span class="num">Tok in/out</span><span class="num">Latensi</span><span>Status</span><span class="num">Waktu</span></div>
       ${rows}
     </div>`;
+    $('mon-recent').scrollTop = scrollTop;
   }
 }
 
 /* ---------- delegasi event global ---------- */
 document.addEventListener('click', (e) => {
+  const drawerToggle = e.target.closest('[data-drawer-toggle]');
+  if(drawerToggle){ e.preventDefault(); toggleDrawer(drawerToggle.dataset.drawerToggle); return; }
   const openBtn = e.target.closest('[data-open]');
   if(openBtn){ openDrawer(openBtn.dataset.open, openBtn); return; }
   if(e.target.closest('[data-close]')){ closeDrawer(true); return; }
@@ -2260,6 +2437,8 @@ async function loadQuickConnect(){
 function renderQuickConnect(){
   const el = $('quickconnect-presets');
   if(!el) return;
+  // Sinkronkan kelas collapsed dengan state — kalau tidak, grid tetap display:none.
+  el.classList.toggle('collapsed', !!qcCollapsed);
   if(qcCollapsed){ el.innerHTML = ''; return; }
   if(!quickConnectPresets.length){
     el.innerHTML = '<div class="empty"><div class="empty-ico">' + svgIcon('empty') + '</div><p>Belum ada preset.</p><span>Tambahkan provider lewat form di bawah.</span></div>';
@@ -2447,11 +2626,102 @@ function brandLogo(b, x, y, size){
   return `<g transform="translate(${x},${y}) scale(${s})">${icon}</g>`;
 }
 
+function providerName(id){
+  if(id === null) return 'Provider tidak diketahui';
+  return (state.monProviders || []).find(p => p.id === id)?.name || id;
+}
+
+function providerCatalog(){
+  const catalog = new Map((state.monProviders || []).map(p => [p.id, null]));
+  for(const stat of state.stats?.byProvider || []) catalog.set(stat.provider, stat);
+  return catalog;
+}
+
+function renderProviderSelect(select, catalog, allLabel){
+  const previous = select.value;
+  select.innerHTML = (allLabel ? `<option value="">${allLabel}</option>` : '') +
+    [...catalog.keys()].map(id => `<option value="${esc(JSON.stringify(id))}">${esc(providerName(id))}</option>`).join('');
+  if([...select.options].some(option => option.value === previous)) select.value = previous;
+}
+
+function renderProviderAnalytics(){
+  const catalog = providerCatalog();
+  const select = $('mon-provider');
+  renderProviderSelect(select, catalog, 'Semua provider');
+  const rows = [...catalog.entries()].filter(([id]) => !select.value || JSON.stringify(id) === select.value);
+  $('mon-byprovider').innerHTML = rows.length ? `<table class="provider-stats">
+    <thead><tr><th>Provider</th><th>Panggilan</th><th>Berhasil</th><th>Latensi rata-rata</th><th>Token</th><th>Estimasi biaya</th><th>Terakhir dipakai</th></tr></thead>
+    <tbody>${rows.map(([id, stat]) => stat ? `<tr>
+      <th scope="row">${esc(providerName(id))}</th>
+      <td>${fmtInt(stat.requests)}</td><td>${(100 - stat.error_rate).toFixed(1)}%</td>
+      <td>${fmtMs(stat.avg_latency_ms)}</td><td>${fmtInt(stat.total_tokens)}</td><td>${fmtMoney(stat.estimated_cost)}</td>
+      <td>${esc(new Date(stat.lastUsedAt).toLocaleString('id-ID'))}</td>
+    </tr>` : `<tr><th scope="row">${esc(providerName(id))}</th><td colspan="6">Belum ada trafik</td></tr>`).join('')}</tbody>
+    </table>` : '<div class="mon-note">Belum ada provider terdaftar.</div>';
+}
+
+function renderProviderConnections(el, meta, select){
+  const catalog = providerCatalog();
+  renderProviderSelect(select, catalog);
+  if(!select.value){
+    meta.textContent = '';
+    el.innerHTML = '<div class="mon-note">Belum ada provider terdaftar.</div>';
+    return;
+  }
+  const id = JSON.parse(select.value);
+  const name = providerName(id);
+  const routes = (state.stats?.providerRoutes || []).filter(route => route.provider === id);
+  meta.textContent = routes.length ? fmtInt(catalog.get(id).requests) + ' panggilan upstream' : 'Belum ada trafik';
+  if(!routes.length){
+    el.innerHTML = `<div class="mon-note">${esc(name)} · Belum ada trafik pada rentang ini.</div>`;
+    return;
+  }
+
+  const columns = [18, 260, 502, 744];
+  const rowHeight = 60;
+  const width = 208;
+  const height = 42 + routes.length * rowHeight;
+  const headers = ['CLI / PLAYGROUND', 'POOL', 'PROVIDER', 'MODEL'];
+  let svg = `<svg viewBox="0 0 970 ${height}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Jalur trafik ${esc(name)}">`;
+  svg += headers.map((label, i) => `<text x="${columns[i]}" y="20" class="conn-col-head">${label}</text>`).join('');
+  routes.forEach((route, i) => {
+    const y = 32 + i * rowHeight;
+    const hasPool = !!route.pool && route.pool !== '(tanpa pool)';
+    const client = route.client === 'playground' ? 'Playground' : route.client;
+    const nodes = [client, hasPool ? route.pool : '', name, route.model || 'Model tidak diketahui'];
+    const stroke = route.errors ? 'var(--magenta)' : 'var(--cyan)';
+    const edges = hasPool ? [[0, 1], [1, 2], [2, 3]] : [[0, 2], [2, 3]];
+    svg += edges.map(([from, to]) => `<path d="M${columns[from] + width} ${y + 24} H${columns[to]}" stroke="${stroke}" fill="none"/><path d="M${columns[to] - 6} ${y + 20} l6 4 -6 4" stroke="${stroke}" fill="none"/>`).join('');
+    svg += nodes.map((label, column) => label ? `<g>
+      <rect x="${columns[column]}" y="${y}" width="${width}" height="48" rx="8" fill="var(--panel2)" stroke="${column === 2 ? stroke : 'var(--line-2)'}"/>
+      <text x="${columns[column] + 10}" y="${y + 20}" class="conn-title">${esc(truncate(label, 23))}</text>
+      ${column === 2 ? `<text x="${columns[column] + 10}" y="${y + 37}" class="conn-label">${fmtInt(route.requests)} panggilan · ${fmtInt(route.errors)} gagal</text>` : ''}
+      <title>${esc(label)}</title>
+    </g>` : '').join('');
+  });
+  el.innerHTML = svg + '</svg>';
+  applyMapZoom();
+}
+
+$('mon-provider').addEventListener('change', renderProviderAnalytics);
+$('conn-view').addEventListener('change', renderPoolConnections);
+$('conn-provider').addEventListener('change', renderPoolConnections);
+
 function renderPoolConnections(){
   const el = $('conn-diagram');
   const chipsEl = $('conn-pools');
   const metaEl = $('conn-meta');
   if(!el || !chipsEl || !metaEl) return;
+  const providerMode = $('conn-view').value === 'provider';
+  const select = $('conn-provider');
+  select.hidden = !providerMode;
+  chipsEl.hidden = providerMode;
+  el.classList.toggle('provider-route-map', providerMode);
+  el.classList.toggle('conn-map', providerMode);
+  if(providerMode){
+    renderProviderConnections(el, metaEl, select);
+    return;
+  }
   const pools = state.pools || [];
   if(!pools.length){
     chipsEl.innerHTML = '';
@@ -2657,10 +2927,13 @@ function syncPoolTypeHint(){
     if(cfg) cfg.hidden = t !== 'split';
     if(hint) hint.innerHTML = t === 'split'
       ? 'Pool <strong>Split</strong>: planner memecah tugas &rarr; worker paralel &rarr; merge.'
-      : (t === 'mix' ? 'Pool <strong>Mix</strong>: tiap baris key = satu model, beban dibagi round-robin.' : 'Pool <strong>Single</strong>: satu model, beberapa API key dirotasi round-robin.');
+      : (t === 'mix' ? 'Pool <strong>Mix</strong>: tiap baris key = satu model, beban dibagi round-robin. Base URL pool opsional bila tiap baris punya baseURL.' : 'Pool <strong>Single</strong>: satu model, beberapa API key dirotasi round-robin.');
     if(keysHint) keysHint.textContent = t === 'split'
       ? 'satu baris = satu worker (apiKey, atau model | baseURL | apiKey)'
       : (t === 'mix' ? 'satu baris = satu model: model | baseURL | apiKey' : 'satu per baris');
+    const urlField = $('pool-url') && $('pool-url').closest('.field');
+    const urlHint = urlField && urlField.querySelector('.hint');
+    if(urlHint) urlHint.textContent = t === 'mix' ? 'opsional · isi bila tidak per baris key' : 'tanpa /chat/completions';
   };
   sel.addEventListener('change', apply);
   apply();
@@ -2747,6 +3020,8 @@ document.addEventListener('visibilitychange', () => {
   const validTabs = ['pools', 'cli', 'monitor', 'playground', 'settings'];
   const tab = validTabs.includes(hash) ? hash : (validTabs.includes(saved) ? saved : 'pools');
   activateTab(tab, { updateHash: false, load: false });
+  setDrawerCollapsed('provider', true);
+  setDrawerCollapsed('pool', true);
   Promise.all([loadProviders(), loadPools(), loadCli(), refreshMonitorBadge(), loadQuickConnect(), checkAuthGate()]);
   if(tab === 'monitor') loadMonitoring(false);
 })();
@@ -2887,10 +3162,13 @@ function msSwitch(poolName, modelId){
   // Switch = arahkan Playground ke pool/model ini lalu pindah tab.
   const sel = $('pg-model');
   const value = modelId && modelId !== poolName ? poolName + ':' + modelId : poolName;
+  $('pg-target').value = 'pool';
+  pgSwitchTarget();
   if(sel){
     pgModelOptions();
     if(Array.from(sel.options).some(o => o.value === value)) sel.value = value;
     else if(Array.from(sel.options).some(o => o.value === poolName)) sel.value = poolName;
+    pgPoolModel = sel.value;
   }
   activateTab('playground');
   toast('Model dipilih di Playground: ' + value, 'ok');

@@ -51,7 +51,7 @@ const SCHEMA_KILO = 'https://app.kilo.ai/config.json';
 const store = createPoolStore(POOLS_PATH, { maxBackups: MAX_BACKUPS });
 const settings = createSettings(SETTINGS_PATH, { maxBackups: MAX_BACKUPS });
 const usage = createUsage({ filePath: USAGE_PATH });
-const gateway = createGateway({ store, settings, usage });
+const gateway = createGateway({ store, settings, usage, providerFor: upstreamProviderId });
 const { createAuth } = require('./lib/auth');
 const auth = createAuth(settings);
 const app = express();
@@ -382,7 +382,8 @@ function writeJsonFile(filePath, data, opts) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   if (backup) backupJsonFile(filePath);
   const tmp = filePath + '.tmp-' + process.pid + '-' + Date.now() + '-' + Math.random().toString(36).slice(2);
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
+  const mode = fs.statSync(filePath, { throwIfNoEntry: false })?.mode;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: mode === undefined ? 0o600 : mode & 0o777 });
   fs.renameSync(tmp, filePath);
 }
 
@@ -411,13 +412,11 @@ function isHttpUrl(v) {
 
 function endpointUrl() {
   if (PUBLIC_URL) return /\/v1$/i.test(PUBLIC_URL) ? PUBLIC_URL : PUBLIC_URL + '/v1';
-  const rawHost = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST;
-  const host = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
-  return `http://${host}:${PORT}/v1`;
+  return dashboardUrl() + '/v1';
 }
 
 function routerEntry(target) {
-  const models = {};
+  const models = Object.create(null);
   for (const pool of Object.values(store.read().pools)) {
     // Entri nama pool = model default; model tambahan = "<pool>:<modelId>" (sama dengan /v1/models).
     for (const e of poolModelEntries(pool)) models[e.id] = { name: e.name };
@@ -492,7 +491,7 @@ function mergeKeys(prevKeys, incoming) {
     keys: parsed.keys.map(k => {
       const old = prev.get(k.value);
       if (!old) return k;
-      return { ...k, used: old.used, cooldownUntil: old.cooldownUntil, lastError: old.lastError, lastUsedAt: old.lastUsedAt, lastTestedAt: old.lastTestedAt, addedAt: old.addedAt };
+      return { ...k, used: old.used, cooldownUntil: old.cooldownUntil, lastError: old.lastError, lastErrorCode: old.lastErrorCode, lastUsedAt: old.lastUsedAt, lastTestedAt: old.lastTestedAt, addedAt: old.addedAt };
     })
   };
 }
@@ -516,6 +515,28 @@ app.use('/api', (req, res, next) => {
   if (req.headers['sec-fetch-site'] === 'cross-site') return bad(res, 403, 'origin tidak diizinkan');
   next();
 });
+
+// Provider terdaftar dicocokkan menggunakan endpoint efektif dan key bila endpoint dibagi.
+let providerConfigCache;
+function registeredProviders() {
+  const file = opencodeConfigPath();
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  if (!stat) return [];
+  const stamp = stat.ino + ':' + stat.mtimeMs + ':' + stat.size;
+  if (providerConfigCache?.file !== file || providerConfigCache.stamp !== stamp) {
+    const { data } = readJsonFile(file);
+    const entries = Object.entries(data?.provider || {}).filter(([id, provider]) => id !== ROUTER_PROVIDER_ID && provider);
+    providerConfigCache = { file, stamp, entries };
+  }
+  return providerConfigCache.entries;
+}
+
+function upstreamProviderId(baseURL, apiKey) {
+  const candidates = registeredProviders().filter(([, provider]) => normalizeEndpoint(provider.options?.baseURL) === normalizeEndpoint(baseURL));
+  const matches = candidates.filter(([, provider]) => provider.options?.apiKey === apiKey);
+  if (matches.length === 1) return matches[0][0];
+  return candidates.length === 1 ? candidates[0][0] : null;
+}
 
 /* ---------------- providers (opencode.json editor) ---------------- */
 app.get('/api/providers', wrap((req, res) => {
@@ -650,12 +671,13 @@ app.post('/api/pools', wrap((req, res) => {
   }
   // Pool multi-model: models[] dipakai apa adanya; tanpa models → satu model dari field `model`/nama.
   const models = parsedModels.models.length ? parsedModels.models : [{ id: model, model, baseURL: '' }];
-  const anyMemberBase = parsed.keys.some(k => k.baseURL && /^https?:\/\//i.test(k.baseURL));
-  if (!baseURL && !anyMemberBase) return bad(res, 400, 'Base URL pool wajib diisi (atau isi baseURL per key untuk pool mix)');
+  const anyBase = parsed.keys.some(k => k.baseURL && /^https?:\/\//i.test(k.baseURL))
+    || models.some(m => m.baseURL && /^https?:\/\//i.test(m.baseURL));
+  if (!baseURL && !anyBase) return bad(res, 400, 'Base URL pool wajib diisi (atau isi baseURL per key/model untuk pool mix)');
   store.mutate(d => {
     d.pools[name] = { name, type, source, baseURL, model: models[0].model, models, split: normalizeSplit(body.split), budget, keys: parsed.keys };
   });
-  clientsCache = null; // daftar model pool berubah -> status stale klien harus dihitung ulang
+  syncConnectedClients();
   res.json({ ok: true, pool: store.read().pools[name] });
 }));
 
@@ -666,7 +688,7 @@ app.put('/api/pools/:name', wrap((req, res) => {
   if (!current) return bad(res, 404, 'pool tidak ditemukan');
   if (body.baseURL !== undefined) {
     const url = normalizeEndpoint(body.baseURL);
-    if (!isHttpUrl(url)) return bad(res, 400, 'Base URL harus diawali http:// atau https://');
+    if (url && !isHttpUrl(url)) return bad(res, 400, 'Base URL harus diawali http:// atau https://');
     current.baseURL = url;
   }
   if (body.models !== undefined) {
@@ -701,7 +723,12 @@ app.put('/api/pools/:name', wrap((req, res) => {
     if (merged.error) return bad(res, 400, merged.error);
     current.keys = merged.keys;
   }
+  // Pool tetap harus punya baseURL efektif: pool, per-key, atau per-model.
+  if (!isHttpUrl(current.baseURL) && !anyMemberBase(current)) {
+    return bad(res, 400, 'Base URL pool wajib diisi (atau isi baseURL per key/model untuk pool mix)');
+  }
   store.mutate(d => { d.pools[name] = current; });
+  syncConnectedClients();
   res.json({ ok: true, pool: store.read().pools[name] });
 }));
 
@@ -710,7 +737,7 @@ app.delete('/api/pools/:name', wrap((req, res) => {
   const exists = !!store.read().pools[name];
   if (!exists) return bad(res, 404, 'pool tidak ditemukan');
   store.mutate(d => { delete d.pools[name]; });
-  clientsCache = null; // pool dihapus -> model map klien bisa jadi stale
+  syncConnectedClients();
   res.json({ ok: true });
 }));
 
@@ -732,7 +759,7 @@ app.post('/api/pools/:name/models', wrap((req, res) => {
     added.push(m);
   }
   store.mutate(d => { d.pools[name].models = existing; d.pools[name].model = existing[0].model; });
-  clientsCache = null; // daftar model pool berubah -> status stale klien dihitung ulang
+  syncConnectedClients();
   res.json({ ok: true, added, pool: store.read().pools[name] });
 }));
 
@@ -748,7 +775,7 @@ app.delete('/api/pools/:name/models/:id', wrap((req, res) => {
   if (models.length <= 1) return bad(res, 400, 'Pool harus punya minimal satu model — hapus pool bila semua model ingin dibuang');
   const next = models.filter((_, i) => i !== idx);
   store.mutate(d => { d.pools[name].models = next; d.pools[name].model = next[0].model; });
-  clientsCache = null;
+  syncConnectedClients();
   res.json({ ok: true, removed: id, pool: store.read().pools[name] });
 }));
 
@@ -807,6 +834,7 @@ app.post('/api/pools/:name/keys/:index/reset', wrap((req, res) => {
     k.used = 0;
     k.cooldownUntil = 0;
     k.lastError = '';
+    k.lastErrorCode = '';
   });
   res.json({ ok: true, pool: store.read().pools[name] });
 }));
@@ -837,8 +865,13 @@ app.post('/api/import', wrap((req, res) => {
     const rawKeys = Array.isArray(r.keys) ? r.keys : (typeof r.keys === 'string' ? r.keys.split('\n') : []);
     const parsed = parseKeyList(rawKeys);
     if (parsed.error) { fail(parsed.error); continue; }
-    if (!baseURL && !parsed.keys.some(k => k.baseURL && /^https?:\/\//i.test(k.baseURL))) {
-      fail('Base URL pool wajib diisi (atau isi baseURL per key untuk pool mix)');
+    const rawModelsForBase = Array.isArray(r.models) ? r.models : [];
+    const anyRawModelBase = rawModelsForBase.some(m => {
+      const u = normalizeEndpoint((m && typeof m === 'object' ? m.baseURL : '') || '');
+      return isHttpUrl(u);
+    });
+    if (!baseURL && !parsed.keys.some(k => k.baseURL && /^https?:\/\//i.test(k.baseURL)) && !anyRawModelBase) {
+      fail('Base URL pool wajib diisi (atau isi baseURL per key/model untuk pool mix)');
       continue;
     }
     const model = String(r.model || '').trim() || name;
@@ -847,7 +880,7 @@ app.post('/api/import', wrap((req, res) => {
     store.mutate(d => { d.pools[name] = pool; });
     (isUpdate ? updated : added).push(name);
   }
-  clientsCache = null; // import mengubah pool -> model map klien bisa jadi stale
+  syncConnectedClients();
   res.json({ ok: true, added, updated, invalid, total: added.length + updated.length });
 }));
 
@@ -909,7 +942,7 @@ app.post('/api/quick-connect', wrap((req, res) => {
   };
   
   store.mutate(d => { d.pools[finalPoolName] = newPool; });
-  clientsCache = null;
+  syncConnectedClients();
   
   res.json({ 
     ok: true, 
@@ -919,6 +952,32 @@ app.post('/api/quick-connect', wrap((req, res) => {
 }));
 
 /* ---------------- upstream test & model discovery ---------------- */
+// Deteksi error yang dikirim di BODY walau HTTP status 2xx.
+// Banyak provider membalas 200 dengan { error: {...} }, { success:false, code },
+// atau { status:"suspended" } — key seperti ini HARUS dianggap gagal, bukan OK.
+function detectBodyError(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const err = data.error;
+  if (err) {
+    if (typeof err === 'string') return { code: 'error', message: err };
+    if (typeof err === 'object') {
+      const code = String(err.code || err.type || err.error_code || err.errorCode || 'error');
+      const message = String(err.message || err.msg || err.detail || code);
+      return { code, message };
+    }
+    return { code: 'error', message: 'error dari upstream' };
+  }
+  const code = String(data.error_code || data.errorCode || data.code || '');
+  const status = String(data.status || '');
+  const message = String(data.message || data.msg || data.detail || '');
+  const suspended = /suspend|banned|disabled|deactivat|revoked/i.test([status, code, message].join(' '));
+  if (data.error_code || data.errorCode || data.suspended === true || data.success === false || suspended) {
+    const fallback = data.suspended === true || suspended ? 'suspended' : 'upstream_error';
+    return { code: code || status || fallback, message: message || code || status || fallback };
+  }
+  return null;
+}
+
 async function fetchUpstreamModels(baseURL, apiKey) {
   const url = normalizeEndpoint(baseURL) + '/models';
   const controller = new AbortController();
@@ -928,20 +987,28 @@ async function fetchUpstreamModels(baseURL, apiKey) {
     if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
     const upstream = await fetch(url, { headers, signal: controller.signal });
     const text = await upstream.text().catch(() => '');
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+    const bodyErr = detectBodyError(data);
     if (!upstream.ok) {
       return {
         ok: false,
         status: upstream.status,
-        error: text.slice(0, 300) || ('HTTP ' + upstream.status),
+        code: bodyErr ? bodyErr.code : null,
+        error: bodyErr ? bodyErr.message : (text.slice(0, 300) || ('HTTP ' + upstream.status)),
         retryAfter: upstream.headers.get('retry-after')
       };
     }
-    let data;
-    try { data = JSON.parse(text); }
-    catch (e) { return { ok: false, status: upstream.status, error: 'respons /models bukan JSON' }; }
-    return { ok: true, status: upstream.status, models: extractModelIds(data) };
+    // HTTP 200 tapi body berisi error/suspended → tetap gagal.
+    if (bodyErr) {
+      return { ok: false, status: upstream.status, code: bodyErr.code, error: bodyErr.message };
+    }
+    if (!data) {
+      return { ok: false, status: upstream.status, code: 'invalid_response', error: 'respons /models bukan JSON' };
+    }
+    return { ok: true, status: upstream.status, code: null, models: extractModelIds(data) };
   } catch (e) {
-    return { ok: false, status: 0, error: e && e.name === 'AbortError' ? `timeout setelah ${TEST_TIMEOUT_MS}ms` : ((e && e.message) || 'network error') };
+    return { ok: false, status: 0, code: e && e.name === 'AbortError' ? 'timeout' : 'network_error', error: e && e.name === 'AbortError' ? `timeout setelah ${TEST_TIMEOUT_MS}ms` : ((e && e.message) || 'network error') };
   } finally {
     clearTimeout(timer);
   }
@@ -958,6 +1025,30 @@ function extractModelIds(data) {
     if (s && !ids.includes(s)) ids.push(s);
   }
   return ids.sort((a, b) => a.localeCompare(b));
+}
+
+// Base URL efektif satu member pool: override per-key → baseURL model yang cocok
+// → baseURL pool. Pool "mix" boleh mencampur provider dengan baseURL berbeda.
+function effectiveMemberBase(pool, key) {
+  const valid = (v) => { const u = normalizeEndpoint(v || ''); return isHttpUrl(u) ? u : ''; };
+  const direct = valid(key && key.baseURL);
+  if (direct) return direct;
+  const modelId = String((key && key.model) || '').trim();
+  if (modelId) {
+    const models = Array.isArray(pool && pool.models) ? pool.models : [];
+    const m = models.find(x => x && (x.id === modelId || x.model === modelId));
+    const modelBase = valid(m && m.baseURL);
+    if (modelBase) return modelBase;
+  }
+  return valid(pool && pool.baseURL);
+}
+
+function anyMemberBase(pool) {
+  const keys = Array.isArray(pool && pool.keys) ? pool.keys : [];
+  if (keys.some(k => isHttpUrl(normalizeEndpoint(k && k.baseURL || '')))) return true;
+  const models = Array.isArray(pool && pool.models) ? pool.models : [];
+  if (models.some(m => isHttpUrl(normalizeEndpoint(m && m.baseURL || '')))) return true;
+  return false;
 }
 
 app.post('/api/fetch-models', wrap(async (req, res) => {
@@ -991,8 +1082,10 @@ app.post('/api/pools/:name/test', wrap(async (req, res) => {
   const body = req.body || {};
   const pool = store.read().pools[name];
   if (!pool) return bad(res, 404, 'pool tidak ditemukan');
-  if (!isHttpUrl(pool.baseURL)) return bad(res, 400, 'Base URL pool belum valid');
   if (!pool.keys.length) return bad(res, 400, 'pool belum punya API key');
+  if (!isHttpUrl(pool.baseURL) && !anyMemberBase(pool)) {
+    return bad(res, 400, 'Base URL pool belum valid (isi pool/member baseURL)');
+  }
 
   let indices;
   if (body.index !== undefined && body.index !== null) {
@@ -1004,24 +1097,41 @@ app.post('/api/pools/:name/test', wrap(async (req, res) => {
   }
 
   const results = await Promise.all(indices.map(async (idx) => {
-    const value = pool.keys[idx].value;
+    const member = pool.keys[idx];
+    const value = member.value;
+    const base = effectiveMemberBase(pool, member);
+    if (!base) {
+      const errorText = 'baseURL member tidak valid untuk key #' + idx;
+      store.mutate(d => {
+        const k = d.pools[name] && d.pools[name].keys[idx];
+        if (!k || k.value !== value) return;
+        k.lastTestedAt = Date.now();
+        k.lastError = errorText;
+        k.lastErrorCode = 'invalid_base_url';
+      });
+      return { index: idx, ok: false, status: 0, code: 'invalid_base_url', ms: 0, error: errorText, baseURL: '' };
+    }
     const started = Date.now();
-    const r = await fetchUpstreamModels(pool.baseURL, value);
+    const r = await fetchUpstreamModels(base, value);
     const ms = Date.now() - started;
     const testedAt = Date.now();
     const errorText = r.ok ? '' : r.error;
+    const errorCode = r.ok ? '' : (r.code || '');
     store.mutate(d => {
       const k = d.pools[name] && d.pools[name].keys[idx];
       if (!k || k.value !== value) return;
       k.lastTestedAt = testedAt;
       k.lastError = String(errorText || '').slice(0, 500);
+      k.lastErrorCode = String(errorCode || '').slice(0, 120);
       if (r.ok) k.cooldownUntil = 0;
     });
     return {
       index: idx,
       ok: r.ok,
       status: r.status,
+      code: errorCode || null,
       ms,
+      baseURL: base,
       error: errorText || null,
       models: r.ok ? r.models : undefined
     };
@@ -1047,13 +1157,12 @@ async function runKeyHealthRound() {
     const pools = store.read().pools;
     for (const [name, pool] of Object.entries(pools)) {
       if (!pool || !pool.keys || !pool.keys.length) continue;
-      // baseURL pool; fallback: baseURL member pertama yang valid (pool mix).
-      const base = isHttpUrl(pool.baseURL)
-        ? pool.baseURL
-        : (pool.keys.find(k => k.baseURL && isHttpUrl(k.baseURL)) || {}).baseURL || '';
-      if (!base) continue;
       for (let idx = 0; idx < pool.keys.length; idx++) {
-        const value = pool.keys[idx].value;
+        const member = pool.keys[idx];
+        const value = member.value;
+        // Base efektif per member: pool "mix" boleh beda provider/baseURL tiap key.
+        const base = effectiveMemberBase(pool, member);
+        if (!base) continue;
         const r = await fetchUpstreamModels(base, value);
         tested++;
         if (!r.ok) failed++;
@@ -1063,6 +1172,7 @@ async function runKeyHealthRound() {
           if (!k || k.value !== value) return; // pool/key berubah saat round jalan — skip
           k.lastTestedAt = testedAt;
           k.lastError = r.ok ? '' : String(r.error || '').slice(0, 500);
+          k.lastErrorCode = r.ok ? '' : String(r.code || '').slice(0, 120);
           if (r.ok) k.cooldownUntil = 0;
         });
       }
@@ -1128,7 +1238,7 @@ app.post('/api/sources/:id/provision', wrap((req, res) => {
       created.push({ name, source: id, created: true });
     }
   });
-  clientsCache = null;
+  syncConnectedClients();
   res.json({ ok: true, source: id, baseURL: baseURL || '', created });
 }));
 
@@ -1177,21 +1287,25 @@ app.post('/api/model-sources/models', wrap(async (req, res) => {
     const p = opencodeConfigPath();
     const r = readJsonFile(p);
     const cfg = r.exists && r.data && typeof r.data === 'object' ? r.data : {};
-    const prov = (cfg.provider || {})[id];
+    const providers = cfg.provider || {};
+    const prov = Object.hasOwn(providers, id) ? providers[id] : null;
     if (!prov) return bad(res, 404, 'provider tidak ditemukan: ' + id);
     const baseURL = normalizeEndpoint((prov.options && prov.options.baseURL) || '');
     const apiKey = (prov.options && prov.options.apiKey) || '';
     const declared = Object.keys(prov.models || {});
     if (baseURL && isHttpUrl(baseURL)) {
       const up = await fetchUpstreamModels(baseURL, apiKey);
-      if (up.ok && up.models.length) return res.json({ ok: true, kind, id, models: up.models, from: 'live' });
+      const safeModels = up.ok ? up.models.filter(model => !apiKey || !model.includes(apiKey)) : [];
+      const safeError = String(up.error || 'HTTP ' + up.status);
+      const detail = apiKey ? safeError.split(apiKey).join('[disembunyikan]') : safeError;
+      if (safeModels.length) return res.json({ ok: true, kind, id, models: safeModels, from: 'live' });
       if (declared.length) {
         const warning = up.ok ? 'provider tidak mengembalikan model — pakai model di config'
-          : ('live gagal (' + (up.error || 'HTTP ' + up.status) + ') — pakai model di config');
+          : ('live gagal (' + detail + ') — pakai model di config');
         return res.json({ ok: true, kind, id, models: declared, from: 'config', warning });
       }
       if (up.ok) return res.json({ ok: true, kind, id, models: [], from: 'live' });
-      return bad(res, 502, 'gagal mengambil model provider: ' + (up.error || 'HTTP ' + up.status));
+      return bad(res, 502, 'gagal mengambil model provider: ' + detail);
     }
     if (declared.length) return res.json({ ok: true, kind, id, models: declared, from: 'config' });
     return bad(res, 400, 'provider tidak punya baseURL valid maupun daftar model');
@@ -1204,6 +1318,58 @@ app.post('/api/model-sources/models', wrap(async (req, res) => {
   return bad(res, 400, 'kind harus "provider" atau "cli"');
 }));
 
+app.post('/api/providers/:id/playground', wrap(async (req, res) => {
+  const id = req.params.id;
+  const provider = registeredProviders().find(([providerId]) => providerId === id)?.[1];
+  if (!provider) return bad(res, 404, 'Provider tidak ditemukan');
+  const baseURL = normalizeEndpoint(provider.options?.baseURL);
+  if (!isHttpUrl(baseURL) || baseURL === endpointUrl()) return bad(res, 400, 'Base URL provider tidak valid untuk Playground');
+  const model = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
+  const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+  if (!model || !prompt) return bad(res, 400, 'Model dan prompt wajib diisi');
+
+  const started = Date.now();
+  const apiKey = typeof provider.options?.apiKey === 'string' ? provider.options.apiKey : '';
+  const redact = value => apiKey ? String(value).split(apiKey).join('[disembunyikan]') : String(value);
+  let status = 0;
+  let error = null;
+  let content = '';
+  let tokens = null;
+  try {
+    const upstream = await fetch(baseURL + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], stream: false }),
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
+      redirect: 'error'
+    });
+    status = upstream.status;
+    const data = await upstream.json().catch(() => null);
+    error = detectBodyError(data);
+    if (!error && (!upstream.ok || !Array.isArray(data?.choices) || !data.choices.length)) {
+      error = { code: upstream.ok ? 'invalid_response' : 'http_' + status, message: upstream.ok ? 'Respons chat provider tidak valid' : 'HTTP ' + status };
+    }
+    if (!error) {
+      content = redact(data.choices[0]?.message?.content ?? '');
+      const upstreamUsage = data.usage;
+      if (upstreamUsage && typeof upstreamUsage === 'object') {
+        const promptTokens = Math.max(0, Number(upstreamUsage.prompt_tokens) || 0);
+        const completionTokens = Math.max(0, Number(upstreamUsage.completion_tokens) || 0);
+        tokens = { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: Number(upstreamUsage.total_tokens) || promptTokens + completionTokens };
+      }
+    }
+  } catch (e) {
+    error = e.name === 'TimeoutError'
+      ? { code: 'timeout', message: 'Waktu tunggu provider habis' }
+      : { code: 'network_error', message: 'Provider tidak dapat dihubungi' };
+  }
+  const latencyMs = Date.now() - started;
+  const detail = error && { code: redact(error.code).slice(0, 100), message: redact(error.message).slice(0, 300) };
+  const attempt = { provider: id, model, status, ok: !detail, latencyMs, ...tokens };
+  usage.record({ ...attempt, time: started, client: 'playground', source: tokens ? 'upstream' : null, error: detail?.message || '', providerAttempts: [attempt] });
+  return res.json({ ok: !detail, status, model, content, usage: tokens, latencyMs, error: detail });
+}));
+
 /* ---------------- CLI integration ---------------- */
 const CONNECT_TARGETS = ['kilo', 'opencode'];
 
@@ -1212,6 +1378,38 @@ function ensureClientTokens() {
   settings.ensureToken('default');
   for (const id of CONNECT_TARGETS) settings.ensureToken(id);
   return settings.tokensMap();
+}
+
+const cliSyncErrors = new Map();
+
+function syncConnectedClients() {
+  clientsCache = null;
+  for (const id of CONNECT_TARGETS) {
+    const { path: filePath } = resolveTarget(id);
+    try {
+      const { data } = readJsonFile(filePath);
+      const entry = data?.provider?.[ROUTER_PROVIDER_ID];
+      if (entry) {
+        const desired = routerEntry(id);
+        const models = Object.fromEntries(Object.entries(desired.models).map(([name, model]) => [
+          name, { ...entry.models?.[name], ...model }
+        ]));
+        const options = { ...entry.options, ...desired.options };
+        const haveModels = Object.keys(entry.models || {});
+        const sameModels = Object.keys(models).length === haveModels.length &&
+          haveModels.every(name => Object.hasOwn(models, name) && models[name].name === entry.models[name]?.name);
+        if (!sameModels || entry.options?.baseURL !== options.baseURL || entry.options?.apiKey !== options.apiKey) {
+          data.provider[ROUTER_PROVIDER_ID] = { ...entry, options, models };
+          writeJsonFile(filePath, data);
+        }
+      }
+      cliSyncErrors.delete(id);
+    } catch (e) {
+      const reason = e.code || (e instanceof SyntaxError || /tidak valid/.test(e.message) ? 'JSON konfigurasi tidak valid' : 'konfigurasi tidak bisa disimpan');
+      cliSyncErrors.set(id, reason);
+      log.warn('CLI config sync failed', { target: id, reason });
+    }
+  }
 }
 
 app.get('/api/cli-info', wrap((req, res) => {
@@ -1242,7 +1440,7 @@ app.get('/api/cli-info', wrap((req, res) => {
         const reasons = [];
         if (opts.baseURL !== endpoint) reasons.push('baseURL');
         if (opts.apiKey !== targetToken) reasons.push('token');
-        const wantModels = pools.map(p => p.name).sort();
+        const wantModels = allModelIds().sort();
         const haveModels = entry.models && typeof entry.models === 'object' && !Array.isArray(entry.models)
           ? Object.keys(entry.models).sort() : [];
         if (wantModels.length !== haveModels.length || wantModels.some((m, i) => m !== haveModels[i])) reasons.push('model');
@@ -1250,8 +1448,9 @@ app.get('/api/cli-info', wrap((req, res) => {
         t.staleReason = reasons.length ? reasons.join(', ') : null;
       }
     } catch (e) {
-      t.error = e.message;
+      t.error = 'Konfigurasi CLI tidak bisa dibaca';
     }
+    if (cliSyncErrors.has(id)) t.error = 'Sinkronisasi otomatis gagal: ' + cliSyncErrors.get(id);
     targets[id] = t;
   }
   res.json({ endpoint, token, tokens, port: PORT, pools, targets, providerId: ROUTER_PROVIDER_ID, keyHealth: { enabled: config.keyHealthEnabled, intervalMs: config.keyHealthIntervalMs, lastRunAt: keyHealthState.lastRunAt, lastRoundMs: keyHealthState.lastRoundMs, tested: keyHealthState.tested, failed: keyHealthState.failed, running: keyHealthState.running } });
@@ -1266,6 +1465,7 @@ app.post('/api/connect/:target', wrap((req, res) => {
   providers[ROUTER_PROVIDER_ID] = entry;
   writeJsonFile(info.path, cfg);
   clientsCache = null;
+  cliSyncErrors.delete(req.params.target);
   res.json({
     ok: true,
     target: req.params.target,
@@ -1287,6 +1487,7 @@ app.delete('/api/connect/:target', wrap((req, res) => {
   delete r.data.provider[ROUTER_PROVIDER_ID];
   writeJsonFile(info.path, r.data);
   clientsCache = null;
+  cliSyncErrors.delete(req.params.target);
   res.json({ ok: true, target: req.params.target, path: info.path, removed: true, backup: info.path + '.bak' });
 }));
 
@@ -1302,7 +1503,7 @@ app.post('/api/settings/token', wrap((req, res) => {
   const allowed = client === 'default' || CONNECT_TARGETS.includes(client) || Object.prototype.hasOwnProperty.call(existing, client);
   if (!allowed) return bad(res, 400, 'client tidak dikenal: ' + client);
   const rotated = settings.rotateToken(client);
-  clientsCache = null;
+  syncConnectedClients();
   res.json({ ok: true, client: rotated.client, token: rotated.token, tokens: settings.tokensMap() });
 }));
 
@@ -1621,6 +1822,7 @@ function onListen() {
   updateService.start();
   // Pastikan settings.json + token (default + per CLI) ada sejak awal.
   ensureClientTokens();
+  syncConnectedClients();
   const shownHost = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : (HOST.includes(':') ? `[${HOST}]` : HOST);
   const scheme = useTls ? 'https' : 'http';
   log.info('kykloo started', {

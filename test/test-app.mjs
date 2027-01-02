@@ -36,6 +36,9 @@ const upstream = http.createServer((req, res) => {
     if (key === 'badkey') { res.writeHead(401, { 'content-type': 'application/json' }); return res.end('{"error":"bad key"}'); }
     if (key === 'keyFail') { res.writeHead(403, { 'content-type': 'application/json' }); return res.end('{"error":"forbidden"}'); }
     if (key === 'ratekey') { res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '3' }); return res.end('{"error":"rate limited"}'); }
+    // HTTP 200 tapi body menandakan key/akun bermasalah → test harus GAGAL.
+    if (key === 'suspended200') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"error":{"code":"suspended","message":"account suspended"}}'); }
+    if (key === 'bodyerr200') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"success":false,"code":"insufficient_quota","message":"quota habis"}'); }
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ object: 'list', data: [{ id: 'up-model-b' }, { id: 'up-model-a' }] }));
   }
@@ -45,6 +48,7 @@ const upstream = http.createServer((req, res) => {
     let parsed = {};
     try { parsed = JSON.parse(body); } catch {}
     received.push({ key, model: parsed.model, stream: !!parsed.stream, t: Date.now(), body: parsed });
+    if (key === 'bodyerr200') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"error_code":"suspended","message":"account suspended"}'); }
     if (key === 'badkey' || key === 'key401') { res.writeHead(401, { 'content-type': 'application/json' }); return res.end('{"error":"bad key"}'); }
     if (key === 'key402') { res.writeHead(402, { 'content-type': 'application/json' }); return res.end('{"error":"kuota habis"}'); }
     if (key === 'key402ra') { res.writeHead(402, { 'content-type': 'application/json', 'retry-after': '9' }); return res.end('{"error":"kuota habis"}'); }
@@ -117,6 +121,10 @@ await new Promise(r => upstream.listen(UP_PORT, '127.0.0.1', r));
 const UP2_PORT = 4102;
 const received2 = [];
 const upstream2 = http.createServer((req, res) => {
+  if (req.method === 'GET' && req.url === '/v1/models') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ object: 'list', data: [{ id: 'up2-model' }] }));
+  }
   let body = '';
   req.on('data', c => body += c);
   req.on('end', () => {
@@ -379,6 +387,17 @@ check('fetch-models keys array: key pertama 401 -> coba key kedua', r.status ===
 r = await api('/api/fetch-models', 'POST', { baseURL: UP, apiKey: 'badkey' });
 check('fetch-models key salah -> 502 pesan', r.status === 502 && /bad key/.test(r.data.error), JSON.stringify(r.data));
 
+// HTTP 200 tapi body berisi error/suspended → test key HARUS gagal (bukan OK palsu).
+r = await api('/api/pools', 'POST', { name: 'p-bodyerr', baseURL: UP, keys: ['suspended200', 'bodyerr200'] });
+check('pool p-bodyerr dibuat', r.status === 200, JSON.stringify(r.data && r.data.error));
+r = await api('/api/pools/p-bodyerr/test', 'POST', {});
+const beSus = (r.data.results || []).find(x => x.index === 0);
+const beQuota = (r.data.results || []).find(x => x.index === 1);
+check('test key: HTTP 200 body suspended -> gagal + code', beSus && beSus.ok === false && beSus.status === 200 && beSus.code === 'suspended', JSON.stringify(beSus));
+check('test key: HTTP 200 success:false -> gagal + code', beQuota && beQuota.ok === false && beQuota.status === 200 && beQuota.code === 'insufficient_quota', JSON.stringify(beQuota));
+const beKeys = readPools().pools['p-bodyerr'].keys;
+check('lastErrorCode tersimpan di key', beKeys[0].lastErrorCode === 'suspended' && beKeys[1].lastErrorCode === 'insufficient_quota', JSON.stringify(beKeys.map(k => k.lastErrorCode)));
+
 // ===== T15: providers CRUD (sandbox opencode.json) =====
 r = await api('/api/providers');
 check('GET providers', r.status === 200 && r.data.providers.length === 1 && r.data.providers[0].id === 'inferway-1');
@@ -420,18 +439,17 @@ check('opencode connect merge + model lama utuh (token opencode)', op && op.opti
 check('opencode .bak berisi config sebelumnya (tanpa router)', !JSON.parse(fs.readFileSync(OPENCODE + '.bak', 'utf8')).provider['kykloo-router']);
 r = await api('/api/cli-info');
 check('cli-info targets connected', r.data.targets.kilo.connected && r.data.targets.opencode.connected && !r.data.targets.opencode.stale && r.data.targets.opencode.exists, JSON.stringify(r.data.targets));
-// connect ulang setelah tambah pool -> models map ikut update
+// Pool baru langsung tersinkronkan ke kedua CLI yang sudah terhubung.
 await mkPool('p-new', ['Z']);
+for (const file of [OPENCODE, SB + '/xdg/kilo/kilo.json']) {
+  const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  check('model pool baru otomatis ditulis ke ' + path.basename(file), !!cfg.provider['kykloo-router'].models['p-new']);
+}
 r = await api('/api/cli-info');
-check('cli-info kilo stale karena model pool baru', r.data.targets.kilo.connected && r.data.targets.kilo.stale === true && /model/.test(r.data.targets.kilo.staleReason || ''), JSON.stringify(r.data.targets.kilo));
+check('cli-info: model baru tersinkron untuk kedua CLI', ['kilo','opencode'].every(id => r.data.targets[id].connected && !r.data.targets[id].stale));
 r = await api('/api/clients');
 const kiloDet = r.data.clients.find(c => c.id === 'kilo');
-check('clients: model pool baru -> kilo stale + staleReason model', kiloDet && kiloDet.connected === true && kiloDet.stale === true && /model/.test(kiloDet.staleReason || '') && /model/.test(kiloDet.note || ''), JSON.stringify(kiloDet));
-await api('/api/connect/kilo', 'POST');
-kilo = JSON.parse(fs.readFileSync(SB + '/xdg/kilo/kilo.json', 'utf8'));
-check('connect ulang refresh models map', !!kilo.provider['kykloo-router'].models['p-new']);
-r = await api('/api/cli-info');
-check('setelah connect ulang kilo tidak stale', r.data.targets.kilo.connected && r.data.targets.kilo.stale === false && !r.data.targets.kilo.staleReason, JSON.stringify(r.data.targets.kilo));
+check('clients: Kilo terhubung dan tidak stale setelah pool baru', kiloDet?.connected && !kiloDet.stale);
 r = await api('/api/connect/opencode', 'DELETE');
 oc = JSON.parse(fs.readFileSync(OPENCODE, 'utf8'));
 check('disconnect opencode hapus provider saja', !oc.provider['kykloo-router'] && oc.provider['inferway-1'] && oc.model === '9router/keep-me');
@@ -472,7 +490,8 @@ const newKilo = await fetch(BASE + '/v1/models', { headers: { Authorization: 'Be
 const ocStill = await fetch(BASE + '/v1/models', { headers: { 'x-api-key': opencodeToken } });
 check('kilo rotate: lama 401, baru 200, opencode tetap 200', oldKilo.status === 401 && newKilo.status === 200 && ocStill.status === 200, [oldKilo.status, newKilo.status, ocStill.status].join('/'));
 r = await api('/api/cli-info');
-check('config kilo belum reconnect -> stale', r.data.targets.kilo.connected && r.data.targets.kilo.stale === true, JSON.stringify(r.data.targets.kilo));
+check('token Kilo tersinkron tanpa reconnect', r.data.targets.kilo.connected && !r.data.targets.kilo.stale &&
+  JSON.parse(fs.readFileSync(r.data.targets.kilo.path, 'utf8')).provider['kykloo-router'].options.apiKey === newKiloToken);
 check('cli-info targets kini bawa token per target', r.data.targets.kilo.token === newKiloToken && r.data.targets.opencode.token === opencodeToken && r.data.token === newToken, JSON.stringify({ k: r.data.targets.kilo.token, o: r.data.targets.opencode.token }));
 
 // ===== T18: pool GET + delete =====
@@ -613,7 +632,7 @@ check('GET /api/clients 200 + 15 CLI', r.status === 200 && Array.isArray(r.data.
 const byId = Object.fromEntries(r.data.clients.map(c => [c.id, c]));
 check('clients: codex terdeteksi dari binary sandbox', byId.codex && byId.codex.installed === true && byId.codex.binary === SB + '/bin/codex', JSON.stringify(byId.codex));
 check('clients: opencode & aider terpasang dari binary', byId.opencode.installed === true && byId.aider.installed === true, JSON.stringify({ o: byId.opencode.installed, a: byId.aider.installed }));
-check('clients: opencode connected=false (sudah diputus), kilo connected=true stale=true', byId.opencode.connected === false && byId.kilo.connected === true && byId.kilo.stale === true, JSON.stringify({ o: { c: byId.opencode.connected, s: byId.opencode.stale }, k: { c: byId.kilo.connected, s: byId.kilo.stale } }));
+check('clients: opencode connected=false (sudah diputus), kilo connected=true stale=false', byId.opencode.connected === false && byId.kilo.connected === true && byId.kilo.stale === false, JSON.stringify({ o: { c: byId.opencode.connected, s: byId.opencode.stale }, k: { c: byId.kilo.connected, s: byId.kilo.stale } }));
 check('clients: supportsConnect hanya opencode & kilo', r.data.clients.filter(c => c.supportsConnect).map(c => c.id).sort().join(',') === 'kilo,opencode');
 check('clients: ringkasan + routers shape', r.data.summary.installed >= 3 && r.data.summary.active >= 3 && r.data.endpoint === `${BASE}/v1` && Array.isArray(r.data.routers) && r.data.routers.every(x => typeof x.running === 'boolean' && typeof x.id === 'string' && typeof x.port === 'number'), JSON.stringify({ s: r.data.summary, routers: r.data.routers.map(x => [x.id, x.port, x.running]) }));
 check('clients: kandidat router port PROXY_PORT (4000) dikecualikan', !r.data.routers.some(x => x.port === 4000), JSON.stringify(r.data.routers.map(x => [x.id, x.port])));
@@ -701,6 +720,33 @@ mj = await mr.json();
 const mixModel = (mj.data || []).find(m => m.id === 'mix-test');
 const fbModel = (mj.data || []).find(m => m.id === 'freebuff:deepseek-v4.1-flash');
 check('/v1/models owned_by = source (mix + provisioned)', mixModel && mixModel.owned_by === 'collab' && fbModel && fbModel.owned_by === 'freebuff', JSON.stringify({ mix: mixModel && mixModel.owned_by, fb: fbModel && fbModel.owned_by }));
+
+// Pool mix lintas provider TANPA baseURL pool: baseURL hanya di per-key.
+r = await api('/api/pools', 'POST', {
+  name: 'mix-nobase', type: 'mix',
+  keys: [
+    { value: 'A', model: 'm-alpha', baseURL: `http://127.0.0.1:${UP2_PORT}/v1` },
+    { value: 'B', model: 'm-beta', baseURL: UP }
+  ]
+});
+check('POST mix tanpa baseURL pool diterima', r.status === 200 && r.data.pool.baseURL === '', JSON.stringify(r.data && (r.data.error || r.data.pool)));
+r = await api('/api/pools/mix-nobase/test', 'POST', {});
+const nb0 = (r.data.results || []).find(x => x.index === 0);
+const nb1 = (r.data.results || []).find(x => x.index === 1);
+check('test mix tanpa baseURL pool: baseURL per-key dipakai', nb0 && nb0.ok && nb0.models.includes('up2-model') && nb1 && nb1.ok && nb1.models.includes('up-model-a'), JSON.stringify(r.data && r.data.results));
+const nbChat = await chat('mix-nobase', newToken);
+check('mix tanpa baseURL pool: routing ke member jalan', nbChat.status === 200 && nbChat.data && !!nbChat.data.servedBy, JSON.stringify(nbChat.data));
+
+// baseURL hanya di models[] (key tanpa baseURL) juga diterima + dipakai untuk test.
+r = await api('/api/pools', 'POST', {
+  name: 'mix-modelbase', type: 'mix', model: 'm-a',
+  models: [{ id: 'm-a', model: 'm-a', baseURL: `http://127.0.0.1:${UP2_PORT}/v1` }],
+  keys: [{ value: 'A', model: 'm-a' }]
+});
+check('POST mix baseURL hanya di models[] diterima', r.status === 200 && r.data.pool.baseURL === '', JSON.stringify(r.data && (r.data.error || r.data.pool)));
+r = await api('/api/pools/mix-modelbase/test', 'POST', {});
+const mb0 = (r.data.results || [])[0];
+check('test mix: baseURL dari entri model dipakai', mb0 && mb0.ok && mb0.models.includes('up2-model'), JSON.stringify(mb0));
 
 // ===== T22: split / orchestrator pool (planner -> worker -> merge) =====
 r = await api('/api/pools', 'POST', {
@@ -1002,6 +1048,10 @@ const sbuf = await sres.text();
 check('stream failover 500 -> 200 SSE dari SOK', sres.status === 200 && /"content":"halo "/.test(sbuf) && /\[DONE\]/.test(sbuf), sres.status + ' ' + sbuf.slice(0, 120));
 check('stream failover: key500 cooldown + SOK used=1', cooldownOf('pstreamfail', 'key500') > 55000 && readPools().pools.pstreamfail.keys[1].used === 1, JSON.stringify(readPools().pools.pstreamfail.keys.map(k => [k.value, k.used, k.cooldownUntil > Date.now()])));
 
+// Daftar provider terdaftar memungkinkan atribusi failover lintas provider.
+const providerA = (await api('/api/providers', 'POST', { name: 'Mock A', baseURL: UP, model: 'm-first', apiKey: 'key500' })).data.id;
+const providerB = (await api('/api/providers', 'POST', { name: 'Mock B', baseURL: `http://127.0.0.1:${UP2_PORT}/v1`, model: 'm-second', apiKey: 'up2key' })).data.id;
+const providerError = (await api('/api/providers', 'POST', { name: 'Mock Error', baseURL: UP, model: 'error-model', apiKey: 'bodyerr200' })).data.id;
 // MIX: override model/baseURL per-key tetap dipakai saat key pertama gagal
 received.length = 0; received2.length = 0;
 r = await api('/api/pools', 'POST', {
@@ -1015,6 +1065,23 @@ check('POST mix pmixfail', r.status === 200, JSON.stringify(r.data));
 const fmix = await chat('pmixfail', newToken);
 check('mix failover: key1 gagal di member-nya, key2 pakai override model/baseURL sendiri', fmix.status === 200 && fmix.data.servedBy === 'up2' && fmix.data.model === 'm-second' && received.some(x => x.key === 'key500' && x.model === 'm-first') && received2.some(x => x.key === 'up2key' && x.model === 'm-second'), JSON.stringify({ body: fmix.data && { servedBy: fmix.data.servedBy, model: fmix.data.model }, r1: received.map(x => [x.key, x.model]), r2: received2.map(x => [x.key, x.model]) }));
 
+fs.appendFileSync(USAGE, JSON.stringify({ time: Date.now(), pool: 'legacy-provider-stats', model: 'legacy', ok: true }) + '\n');
+r = await api('/api/stats?range=all');
+const failoverRoutes = r.data.providerRoutes.filter(route => route.pool === 'pmixfail');
+check('Analytics: failover mencatat satu request dan dua panggilan provider', r.data.byPool.find(pool => pool.pool === 'pmixfail')?.requests === 1 &&
+  failoverRoutes.some(route => route.provider === providerA && route.errors === 1 && route.model === 'm-first') &&
+  failoverRoutes.some(route => route.provider === providerB && route.errors === 0 && route.total_tokens === 5 && route.model === 'm-second'));
+check('Analytics: event lama tetap tersedia dalam statistik', r.data.providerRoutes.some(route => route.provider === null && route.pool === 'legacy-provider-stats' && route.requests === 1));
+
+r = await api('/api/model-sources/models', 'POST', { kind: 'provider', id: providerB });
+check('Playground mengambil model dari provider tersimpan', r.status === 200 && r.data.models.includes('up2-model'));
+r = await api('/api/providers/' + providerB + '/playground', 'POST', { model: 'up2-model', prompt: 'Halo' });
+check('Playground menguji provider tanpa pool', r.status === 200 && r.data.ok && r.data.content === 'dari upstream2' && r.data.usage.total_tokens === 5 && !JSON.stringify(r.data).includes('up2key'));
+r = await api('/api/providers/' + providerError + '/playground', 'POST', { model: 'error-model', prompt: 'Halo' });
+check('Playground mendeteksi error_code dalam body HTTP 200', r.status === 200 && !r.data.ok && r.data.status === 200 && r.data.error.code === 'suspended');
+r = await api('/api/stats?range=all');
+check('Analytics: test langsung provider punya jalur Playground tanpa pool', r.data.providerRoutes.some(route =>
+  route.provider === providerB && route.client === 'playground' && route.pool === '' && route.model === 'up2-model'));
 console.log(`\n=== HASIL: ${pass} PASS, ${fail} FAIL ===`);
 if (fail) console.log('--- server log ---\n' + log.join(''));
 app.kill('SIGKILL');

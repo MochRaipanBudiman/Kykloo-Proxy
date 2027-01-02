@@ -7,6 +7,7 @@
   --bg:#0b0e13; --panel:#11151c; --panel2:#161b23; --panel3:#1a2029;
   --line:#1e242e; --line-2:#2b3340;
   --cyan:#2ee6b8; --cyan-bright:#5cf2cd; --cyan-soft:rgba(46,230,184,.09); --cyan-line:rgba(46,230,184,.28);
+  --add-green:#86efac; --add-green-line:#305742; --add-green-bg:#16271f;
   --magenta:#ff5c96; --magenta-soft:rgba(255,92,150,.10);
   --amber:#ffc857; --amber-soft:rgba(255,200,87,.09);
   --text:#e8edf2; --muted:#8a94a1; --dim:#6b7480;
@@ -41,9 +42,12 @@ body.no-scroll{overflow:hidden}
 body{display:grid;grid-template-columns:var(--sidebar-w) minmax(0,1fr);min-height:100vh}
 .shell{min-width:0;display:flex;flex-direction:column;position:relative;z-index:1}
 
-/* Dua kolom untuk section dengan form drawer di layar lebar */
+/* Dua kolom untuk section dengan form drawer di layar lebar:
+   konten di kolom 1, drawer tetap di rail kanan (jangan pernah jatuh ke bawah). */
 @media (min-width:1024px){
   .row-grid:has(> .drawer){grid-template-columns:minmax(0,1fr) var(--drawer-w);align-items:start}
+  .row-grid:has(> .drawer) > .col-main{grid-column:1}
+  .row-grid:has(> .drawer) > .drawer{grid-column:2;grid-row:1}
 }
 
 /* ==================== SIDEBAR ==================== */
@@ -129,11 +133,16 @@ body{display:grid;grid-template-columns:var(--sidebar-w) minmax(0,1fr);min-heigh
 @keyframes rise{from{opacity:0;transform:translateY(8px)}}
 .card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:13px}
 .card-id{display:flex;align-items:center;gap:9px;min-width:0;flex-wrap:wrap}
-.card-title{font-size:16px;font-weight:600;letter-spacing:-.2px;line-height:1.25;overflow-wrap:anywhere}
+.card-title{font-size:16px;font-weight:600;letter-spacing:-.2px;line-height:1.25;overflow-wrap:anywhere;min-width:0;flex:1 1 auto}
 .card-title.mono{font-family:var(--mono);font-size:14.5px}
 
 /* ==================== POOL MINIMIZE / FULLSIZE ==================== */
 .pool-card .card-head{cursor:pointer}
+/* Head pool: judul + status di kiri, tombol Detail tetap di kanan (tidak wrap). */
+.pool-card .card-head{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"id toggle" "status toggle";align-items:center;gap:6px 10px;margin-bottom:12px}
+.pool-card .card-head > .card-id{grid-area:id;min-width:0}
+.pool-card .card-head > .chip{grid-area:status;justify-self:start}
+.pool-card .card-head > .pool-toggle{grid-area:toggle}
 .pool-toggle{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel2);color:var(--muted);border-radius:99px;padding:4px 12px;font-family:var(--mono);font-size:11px;cursor:pointer;transition:border-color .15s,color .15s,background .15s;flex:none}
 .pool-toggle:hover{border-color:var(--line-2);color:var(--text);background:var(--panel3)}
 .pool-toggle:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
@@ -142,6 +151,9 @@ body{display:grid;grid-template-columns:var(--sidebar-w) minmax(0,1fr);min-heigh
 .pool-card.collapsed .card-head{margin-bottom:0}
 .pool-card.expanded .card-head{margin-bottom:13px}
 .pool-card.collapsed{padding-bottom:15px}
+/* Aksi cepat pool: grid 2 kolom agar 4 tombol rapi, tidak ada tombol yatim. */
+.pool-card > .actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.pool-card > .actions .btn{width:100%}
 
 .chip{font-family:var(--mono);font-size:11px;padding:3px 9px;border-radius:99px;border:1px solid var(--line);color:var(--muted);background:var(--panel2);white-space:nowrap;line-height:1.5;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .chip.accent{color:var(--cyan);border-color:var(--cyan-line);background:var(--cyan-soft)}
@@ -162,6 +174,7 @@ body{display:grid;grid-template-columns:var(--sidebar-w) minmax(0,1fr);min-heigh
 .models{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
 .models .chip{max-width:100%;overflow:hidden;text-overflow:ellipsis;overflow-wrap:anywhere}
 .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.actions .btn,.pane-actions .btn,.card-head .btn{flex:none}
 
 /* ==================== BUTTONS (seragam, minimalis) ==================== */
 .btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:8px 15px;background:var(--panel2);border:1px solid var(--line-2);color:var(--text);border-radius:10px;font-family:var(--sans);font-size:12.5px;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s,color .15s,box-shadow .15s,transform .08s;white-space:nowrap;line-height:1.3}
@@ -208,10 +221,22 @@ textarea{resize:vertical;min-height:120px}
 .add-key-form{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line-2)}
 .add-key-form .key-wrap{margin-bottom:8px}
 
-/* ==================== DRAWER (rail kanan desktop) ==================== */
-.drawer{position:sticky;top:84px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-md);padding:20px;scroll-margin-top:84px;min-width:0}
-.drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px}
-.drawer-head h3{font-family:var(--sans);font-size:13px;font-weight:700;letter-spacing:-.1px;color:var(--text)}
+/* ==================== DRAWER (rail kanan / panel mengambang) ==================== */
+.drawer{position:sticky;top:84px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-md);padding:0;scroll-margin-top:84px;min-width:0;transition:box-shadow .18s,border-color .18s}
+.drawer.collapsed{background:var(--panel2)}
+.drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0}
+.drawer-toggle{display:flex;align-items:center;gap:9px;width:100%;background:transparent;border:0;color:var(--text);padding:14px 16px;font:inherit;cursor:pointer;text-align:left;border-radius:var(--r-md)}
+.drawer-toggle:hover{background:var(--panel3)}
+.drawer-toggle:focus-visible{outline:2px solid var(--cyan);outline-offset:-2px}
+.drawer-toggle-ico{font-size:11px;color:var(--muted);flex:none;line-height:1}
+.drawer-toggle h3{font-family:var(--sans);font-size:13px;font-weight:700;letter-spacing:-.1px;color:var(--text);margin:0}
+.drawer-hint{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--dim);white-space:nowrap}
+.drawer:has(.drawer-toggle){border-color:var(--add-green-line)}
+.drawer-toggle:hover{background:var(--add-green-bg)}
+.drawer-toggle h3,.drawer-toggle-ico{color:var(--add-green)}
+.drawer-toggle-ico{display:grid;place-items:center;width:22px;height:22px;border:1px solid var(--add-green-line);border-radius:6px;background:var(--add-green-bg);font-size:17px}
+.drawer form{padding:0 20px 20px}
+.drawer.collapsed form{display:none}
 .backdrop{position:fixed;inset:0;z-index:50;background:rgba(5,7,11,.6);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);opacity:0;pointer-events:none;transition:opacity .25s}
 .backdrop.show{opacity:1;pointer-events:auto}
 .mobile-only{display:none}
@@ -221,9 +246,10 @@ textarea{resize:vertical;min-height:120px}
 .key-item{border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:9px 11px;display:grid;gap:5px;transition:border-color .15s}
 .key-item:hover{border-color:var(--line-2)}
 .key-item.cooling{border-color:rgba(255,200,87,.28)}
-.key-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.key-code{font-family:var(--mono);font-size:11.5px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:130px}
-.key-actions{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.key-line{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;min-width:0}
+.key-code{flex:1 1 100%;font-family:var(--mono);font-size:11.5px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.key-actions{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;flex:none}
+.key-actions .btn{flex:none}
 .key-sub{display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-family:var(--mono);font-size:11px;color:var(--dim);min-height:0}
 .key-sub:empty{display:none}
 .key-err{color:var(--magenta);overflow-wrap:anywhere;max-width:100%}
@@ -390,9 +416,9 @@ textarea{resize:vertical;min-height:120px}
 .routing-map-wrap{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-md);padding:16px;overflow-x:auto}
 .routing-controls{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
 .routing-chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
-.routing-map{min-width:700px;margin:0 auto}
+.routing-map{min-width:0;margin:0 auto}
 .conn-map{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;overflow-x:auto}
-.conn-map svg{display:block;width:100%;height:auto}
+.conn-map svg{display:block;width:100%;height:auto;min-width:700px}
 .conn-node{cursor:pointer}
 .conn-node:hover rect{stroke:var(--cyan)}
 .conn-title{font-family:var(--sans);font-size:12px;font-weight:600;fill:var(--text)}
@@ -405,7 +431,26 @@ textarea{resize:vertical;min-height:120px}
 
 /* ==================== SPLIT WORKSPACE ==================== */
 .split-workspace{grid-template-columns:minmax(0,1.35fr) minmax(320px,1fr);gap:16px;align-items:start}
-.split-workspace .col-left{grid-column:1}
+.split-workspace .col-left{grid-column:1;min-width:0;position:relative}
+.split-workspace .col-right{min-width:0}
+.recent-card{display:flex;flex-direction:column;min-height:0}
+#mon-recent{overflow:auto;min-height:0}
+#mon-recent .mono-head{position:sticky;top:0;background:var(--panel);z-index:1}
+#model-selector-list{max-height:16rem;overflow:auto}
+@media (min-width:901px){
+  .split-workspace{align-items:stretch}
+  .split-workspace .recent-card{position:absolute;inset:0}
+}
+@media (max-width:900px){
+  #mon-recent{max-height:14rem}
+}
+.provider-stats{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.provider-stats th,.provider-stats td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+.provider-route-map{max-height:25rem;overflow:auto}
+.pg-stream-field{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--muted);cursor:pointer}
+#pg-provider-field .input-group{display:flex;gap:8px;align-items:center}
+#pg-provider-field select{min-width:0;flex:1}
+#pg-provider-field button{flex:none}
 .split-workspace .col-right{grid-column:2}
 .provider-pills{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
 
@@ -462,14 +507,24 @@ dialog.confirm p{font-family:var(--mono);font-size:11.5px;color:var(--muted);lin
 :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
 
+/* ==================== PANEL FORM MENGAMBANG (<1024px) ==================== */
+@media (max-width:1023px){
+  .row-grid:has(> .drawer){grid-template-columns:minmax(0,1fr)}
+  .drawer{position:fixed;right:16px;bottom:16px;top:auto;z-index:46;width:min(370px,calc(100vw - 32px));max-height:calc(100vh - 96px);overflow:auto;box-shadow:0 24px 60px -20px rgba(0,0,0,.85)}
+  .drawer.collapsed{width:auto;max-width:none;overflow:visible;box-shadow:0 10px 30px -14px rgba(0,0,0,.7)}
+  #drawer-provider.collapsed{bottom:16px}
+  #drawer-pool.collapsed{bottom:66px}
+  body:has(.drawer.expanded) .drawer.collapsed{visibility:hidden;opacity:0;pointer-events:none}
+}
+
 /* ==================== LAYAR SEMPIT (bukan mobile-nav; hanya rapikan grid) ==================== */
 @media (max-width:900px){
-  body{grid-template-columns:1fr}
-  .sidebar{position:static;height:auto;flex-direction:row;align-items:center;border-right:0;border-bottom:1px solid var(--line)}
-  .sidebar-inner{flex-direction:row;align-items:center;height:auto;width:100%}
+  body{grid-template-columns:minmax(0,1fr)}
+  .sidebar{position:static;height:auto;flex-direction:row;align-items:center;border-right:0;border-bottom:1px solid var(--line);min-width:0}
+  .sidebar-inner{flex-direction:row;align-items:center;height:auto;width:100%;min-width:0}
   .sidebar-brand{padding:12px 14px;border:0}
   .sidebar-name,.sidebar-ver,.sidebar-status,.sidebar-spacer{display:none}
-  .sidebar-nav{flex-direction:row;overflow-x:auto;gap:4px;padding:8px;flex:1}
+  .sidebar-nav{flex-direction:row;overflow-x:auto;gap:4px;padding:8px;flex:1;min-width:0}
   .nav-item{flex:0 0 auto;padding:8px 12px}
   .nav-item .nav-badge{display:none}
   .app{padding:20px 16px 32px}
@@ -481,7 +536,6 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none}
   .row-grid{grid-template-columns:1fr;gap:16px}
   .split-workspace{grid-template-columns:1fr;gap:16px}
   .split-workspace .col-left,.split-workspace .col-right{grid-column:1}
-  .drawer{position:static;top:auto}
   .kpi-grid{gap:8px}
   .mon-controls{width:100%;justify-content:space-between}
   .mon-controls select{flex:1;min-width:0}

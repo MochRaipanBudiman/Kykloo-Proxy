@@ -148,6 +148,10 @@ if (typeof hang.closeAllConnections === 'function') hang.closeAllConnections();
   const k2 = normalizeKey({ value: 'sk-x', model: 'm-alpha', baseURL: 'https://x/v1', source: 'kilo', used: 3 });
   check('normalizeKey object -> model/baseURL/source/used dipertahankan', k2.value === 'sk-x' && k2.model === 'm-alpha' && k2.baseURL === 'https://x/v1' && k2.source === 'kilo' && k2.used === 3, JSON.stringify(k2));
   check('normalizeKey kosong -> null', normalizeKey('') === null && normalizeKey({ value: '  ' }) === null);
+  const k3 = normalizeKey({ value: 'sk-old' }); // JSON versi lama tanpa lastErrorCode
+  check('normalizeKey lama -> lastErrorCode default kosong (backward-compatible)', k3 && k3.lastErrorCode === '', JSON.stringify(k3));
+  const k4 = normalizeKey({ value: 'sk-new', lastErrorCode: 'suspended', lastError: 'akun suspended' });
+  check('normalizeKey simpan lastErrorCode dari body error', k4.lastErrorCode === 'suspended' && k4.lastError === 'akun suspended', JSON.stringify(k4));
   const p1 = normalizePool('p-x', { type: 'mix', source: 'collab', baseURL: 'https://a/v1', model: 'm', keys: [{ value: 'A', model: 'm-alpha' }, { value: 'A', model: 'dup' }] });
   check('normalizePool: type/source terbaca + key duplikat disaring', p1.type === 'mix' && p1.source === 'collab' && p1.keys.length === 1 && p1.keys[0].value === 'A', JSON.stringify(p1));
   const p2 = normalizePool('p-y', {});
